@@ -1,70 +1,123 @@
-import React, { useEffect, useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
-import CashierPendingHandover from "./CashierPendingHandover.jsx";
-import { AlertTriangle, CheckCircle2, RefreshCw, X } from "lucide-react";
-import { api, getUser } from "../lib/api.js";
-import { currentFinancialYear, financialYearOptions } from "../lib/financialYear.js";
-import { accessForPath } from "../lib/permissionAccess.js";
+import React,{useCallback,useEffect,useMemo,useState} from 'react';
+import {Check,ChevronDown,ChevronRight,Download,Edit3,LockKeyhole,Search,ShieldAlert,Trash2} from 'lucide-react';
+import {api,getUser} from '../lib/api.js';
+import {currentFinancialYear,financialYearOptions} from '../lib/financialYear.js';
+import {accessForPath} from '../lib/permissionAccess.js';
+import CashierDayClose from '../components/CashierDayClose.jsx';
+import '../cashier-workflow.css';
 
-const money=(v)=>`₹${Number(v||0).toLocaleString("en-IN",{minimumFractionDigits:2,maximumFractionDigits:2})}`;
-const dt=(v)=>v?new Date(v).toLocaleString("en-IN"):"—";
-const upper=(v)=>String(v||"").trim().toUpperCase();
-const DENOMS=[500,200,100,50,20,10,5,2,1,0.5];
+const cash=n=>`₹${Number(n||0).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2})}`;
+const date=x=>x?new Date(x).toLocaleString('en-IN'):'—';
+const upper=x=>String(x||'').trim().toUpperCase();
+const canAct=r=>r.status==='WITH_CASHIER'&&!r.ledgerPostedAt&&upper(r.disputeStatus)!=='HOLD'&&
+  (r.channel==='CASH'||(r.channel==='CHEQUE'&&upper(r.cheque?.status)==='WITH_CASHIER'));
+const apiBody=(method,body)=>({method,body:JSON.stringify(body)});
+const pages=financialYearOptions(getUser(),{count:10,extra:[currentFinancialYear()]}).map(y=>typeof y==='string'?y:y.value);
 
 export default function CashierPage(){
-  const navigate=useNavigate();
-  const user=getUser();
-  const rights=accessForPath("/dms/cashier");
-  const years=financialYearOptions(user,{count:10,extra:[currentFinancialYear()]});
-  const[fy,setFy]=useState(currentFinancialYear()),[tab,setTab]=useState("PENDING"),[pending,setPending]=useState([]),[cashbook,setCashbook]=useState([]),[closePreview,setClosePreview]=useState(null),[handoverIntegrity,setHandoverIntegrity]=useState(0),[cashbookIntegrity,setCashbookIntegrity]=useState(0),[unsubmitted,setUnsubmitted]=useState([]),[pendingCashPage,setPendingCashPage]=useState(1),[pendingCashMeta,setPendingCashMeta]=useState({page:1,pages:1,total:0}),[loading,setLoading]=useState(true),[initialized,setInitialized]=useState(false),[error,setError]=useState("");
-  const[issueTarget,setIssueTarget]=useState(null),[issueReason,setIssueReason]=useState(""),[ackTarget,setAckTarget]=useState(null),[ackOtp,setAckOtp]=useState(""),[busy,setBusy]=useState("");
-  const[counts,setCounts]=useState({}),[closeRemark,setCloseRemark]=useState("");
-  const [now,setNow]=useState(Date.now());
-  useEffect(()=>{const interval=setInterval(()=>setNow(Date.now()),15000);return ()=>clearInterval(interval);},[]);
-
-  const load=async()=>{setLoading(true);setError("");try{
-    const results=await Promise.allSettled([
-      api(`/transactions/cashier/handovers?financialYear=${encodeURIComponent(fy)}&status=PENDING`),
-      api(`/transactions/cashier/cashbook?financialYear=${encodeURIComponent(fy)}`),
-      api(`/transactions/cashier/close-preview?financialYear=${encodeURIComponent(fy)}`),
-      api(`/collection-hub/cashier/pending-cash?financialYear=${encodeURIComponent(fy)}&page=${pendingCashPage}&limit=100`)
-    ]);
-    const val=i=>results[i].status==='fulfilled'?results[i].value:null;
-    setPending(val(0)?.items||[]);setCashbook(val(1)?.items||[]);setClosePreview(val(2)||null);
-    setHandoverIntegrity(Number(val(0)?.integrityWarningCount||0));setCashbookIntegrity(Number(val(1)?.integrityWarningCount||0));
-    setUnsubmitted(val(3)?.items||[]);setPendingCashMeta(val(3)||{page:1,pages:1,total:0});
-    const failures=results.filter(x=>x.status==='rejected');if(failures.length)setError(failures.map(x=>x.reason?.message||'Unable to load cashier data').join(' · '));
-  }catch(e){setError(e.message||"Unable to load cashier data");}finally{setLoading(false);setInitialized(true);}};
-  useEffect(()=>{load();},[fy,pendingCashPage]);
-
-  const denominationRows=useMemo(()=>DENOMS.map(d=>({denomination:d,count:Math.max(0,Math.floor(Number(counts[String(d)]||0))),amount:d*Math.max(0,Math.floor(Number(counts[String(d)]||0)))})).filter(x=>x.count>0),[counts]);
-  const declared=denominationRows.reduce((s,x)=>s+x.amount,0),expected=Number(closePreview?.expectedAmount||0),
-    balanced=!!closePreview?.pendingClosing||Math.abs(declared-expected)<.009;
-
-  useEffect(()=>{if(closePreview?.pendingClosing&&closePreview?.savedDenominations?.length){
-    setCounts(Object.fromEntries(closePreview.savedDenominations.map(r=>[String(r.denomination),String(r.count)])));
-  }},[closePreview?.pendingClosing,closePreview?.savedDenominations?.length]);
-
-  const receive=async(batch)=>{if(!window.confirm(`Confirm CASH ${money(batch.cashAmount)} and CHEQUES ${money(batch.bankAmount)} physically received from ${batch.salespersonName}? Nothing is posted to the ledger or Company Received until cashier day close.`))return;setBusy(`receive:${batch._id}`);try{await api(`/transactions/cashier/handovers/${encodeURIComponent(batch._id)}/receive`,{method:"POST",body:JSON.stringify({financialYear:fy})});await load();}catch(e){window.alert(e.message||"Unable to receive cash");}finally{setBusy("");}};
-  const refreshOtp=async(batch)=>{setBusy(`otp:${batch._id}`);try{await api(`/transactions/cashier/handovers/${encodeURIComponent(batch._id)}/otp/refresh`,{method:"POST",body:JSON.stringify({financialYear:fy})});await load();}catch(e){window.alert(e.message||"Unable to generate new OTP");}finally{setBusy("");}};
-  const raiseIssue=async()=>{if(!issueTarget||!issueReason.trim())return;setBusy("issue");try{await api(`/transactions/cashier/handovers/${encodeURIComponent(issueTarget.batch._id)}/issues`,{method:"POST",body:JSON.stringify({financialYear:fy,receiptId:issueTarget.receipt.receiptId||issueTarget.receipt.receiptNo,reason:issueReason.trim()})});setIssueTarget(null);setIssueReason("");await load();window.alert("Issue raised. The acknowledgement OTP is now visible in the Sales Person app and the issue is also visible in the Customer app.");}catch(e){window.alert(e.message||"Unable to raise issue");}finally{setBusy("");}};
-  const acknowledge=async()=>{if(!ackTarget||!ackOtp.trim())return;setBusy("ack");try{await api(`/transactions/cashier/handovers/${encodeURIComponent(ackTarget.batch._id)}/issues/${encodeURIComponent(ackTarget.issue.issueId)}/acknowledge`,{method:"POST",body:JSON.stringify({financialYear:fy,code:ackOtp.trim()})});setAckTarget(null);setAckOtp("");await load();}catch(e){window.alert(e.message||"Unable to verify issue OTP");}finally{setBusy("");}};
-  const editBatch=async(batch)=>{const remarks=window.prompt('Edit handover remarks only (no change to receipt amounts or OTP)',batch.remarks||'');if(remarks===null)return;
-    setBusy(`edit:${batch._id}`);try{await api(`/transactions/cashier/handovers/${encodeURIComponent(batch._id)}`,{method:'PATCH',body:JSON.stringify({financialYear:fy,remarks})});await load();}catch(e){window.alert(e.message);}finally{setBusy('');}};
-  const deleteBatch=async(batch)=>{if(!window.confirm(`Cancel unverified handover ${batch.movementNo}? The receipts remain posted and will be released for the salesperson to resubmit. Verified/received handovers cannot be deleted.`))return;
-    setBusy(`delete:${batch._id}`);try{await api(`/transactions/cashier/handovers/${encodeURIComponent(batch._id)}`,{method:'DELETE',body:JSON.stringify({financialYear:fy})});await load();}catch(e){window.alert(e.message);}finally{setBusy('');}};
-  const closeCashier=async()=>{if(!(expected>0||Number(closePreview?.chequeAmount||0)>0||closePreview?.pendingClosing))return window.alert("No cashier-received instruments await closing.");if(!balanced)return window.alert(`Denomination total ${money(declared)} must match ${money(expected)}.`);if(!window.confirm(`CLOSE CASHIER? Cash ${money(expected)} will be posted party-wise to the customer ledger; cheques ${money(closePreview?.chequeAmount)} will move to Company Received. This is not a bank deposit.`))return;setBusy("close");try{const d=await api("/transactions/cashier/close",{method:"POST",body:JSON.stringify({financialYear:fy,denominations:denominationRows,remarks:closeRemark.trim()})});window.alert(`Cashier closed successfully.\n${d.closingNo}\n${money(d.amount)}`);setCounts({});setCloseRemark("");await load();setTab("CASHBOOK");}catch(e){window.alert(e.message||"Unable to close cashier");}finally{setBusy("");}};
-
-  return <div className="cashierPage"><style>{`
-    .cashierPage{display:flex;flex-direction:column;gap:12px}.cashierTabs{display:flex;gap:7px;flex-wrap:wrap}.cashierTabs button{border:1px solid var(--border,#d1d5db);background:#fff;border-radius:8px;padding:9px 15px;font-size:11px;font-weight:900;cursor:pointer}.cashierTabs button.active{background:var(--primary,#1d4ed8);color:#fff;border-color:var(--primary,#1d4ed8)}.cashierToolbar{display:flex;gap:8px;align-items:end;flex-wrap:wrap;padding:10px;border:1px solid var(--border,#e5e7eb);border-radius:10px;background:#fff}.cashierToolbar label{display:flex;flex-direction:column;gap:4px;font-size:10px;font-weight:900;color:#64748b}.cashierToolbar select{height:35px;border:1px solid #d1d5db;border-radius:7px;padding:0 8px;background:#fff}.cbtn{height:35px;border:1px solid #d1d5db;background:#fff;border-radius:7px;padding:0 11px;font-size:10px;font-weight:900;cursor:pointer;display:inline-flex;align-items:center;gap:5px}.cbtn.primary{background:var(--primary,#1d4ed8);border-color:var(--primary,#1d4ed8);color:#fff}.cbtn.danger{border-color:#dc2626;color:#dc2626}.cbtn:disabled{opacity:.5;cursor:not-allowed}.batch{background:#fff;border:1px solid #e5e7eb;border-radius:12px;overflow:hidden;margin-bottom:10px}.batchHead{padding:11px 12px;background:#f8fafc;display:flex;align-items:center;gap:12px;flex-wrap:wrap;border-bottom:1px solid #e5e7eb}.batchHead strong{font-size:12px}.batchMeta{font-size:10px;color:#64748b}.batchAmount{margin-left:auto;font-weight:900;font-size:16px}.otpBox{background:#fff7ed;border:1px solid #fdba74;color:#9a3412;border-radius:8px;padding:7px 10px;font-weight:900;font-size:12px}.partyTable{width:100%;border-collapse:collapse;font-size:11px}.partyTable th,.partyTable td{padding:9px;border-bottom:1px solid #eef2f7;text-align:left}.partyTable th{font-size:9px;color:#64748b;background:#fff}.partyLink{border:0;background:transparent;color:#1d4ed8;font-weight:900;padding:0;cursor:pointer;text-align:left}.issue{font-size:9px;color:#b91c1c;font-weight:800;margin-top:3px}.batchFoot{display:flex;justify-content:flex-end;gap:7px;padding:10px 12px;align-items:center;flex-wrap:wrap}.status{font-size:9px;font-weight:900;padding:4px 7px;border-radius:99px;background:#eef2ff;color:#3730a3}.denomSummary{font-size:9px;color:#475569}.tableWrap{overflow:auto;border:1px solid #e5e7eb;border-radius:10px;background:#fff}.table{width:100%;border-collapse:collapse;white-space:nowrap;font-size:11px}.table th{font-size:9px;color:#64748b;background:#f8fafc}.table th,.table td{padding:9px;border-bottom:1px solid #eef2f7;text-align:left}.right{text-align:right!important;font-weight:900}.closeCard{max-width:720px;background:#fff;border:1px solid #e5e7eb;border-radius:12px;padding:14px}.closeHero{display:flex;justify-content:space-between;gap:10px;background:#eff6ff;border-radius:10px;padding:12px}.closeHero small{display:block;color:#64748b;font-weight:900}.closeHero strong{font-size:20px}.denomGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;margin-top:12px}.denomItem{border:1px solid #e5e7eb;border-radius:9px;padding:8px}.denomItem label{display:flex;justify-content:space-between;font-size:10px;font-weight:900}.denomItem input{width:100%;height:34px;border:1px solid #d1d5db;border-radius:7px;padding:0 8px;margin-top:5px}.closeTotal{display:flex;justify-content:space-between;align-items:center;margin-top:12px;padding:10px;border-radius:9px;background:#f8fafc}.good{color:#047857}.bad{color:#b91c1c}.remark{width:100%;min-height:70px;border:1px solid #d1d5db;border-radius:8px;padding:9px;margin-top:10px}.modalShade{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;padding:20px;z-index:9999}.modalCard{width:min(460px,100%);background:#fff;border-radius:14px;padding:16px}.modalCard h3{margin:0}.modalCard textarea,.modalCard input{width:100%;min-height:42px;border:1px solid #d1d5db;border-radius:8px;padding:9px;margin-top:9px}.modalActions{display:flex;justify-content:flex-end;gap:7px;margin-top:10px}.state{padding:30px;text-align:center;color:#64748b;font-weight:800}
-  `}</style>
-    <div className="cashierTabs"><button className={tab==="PENDING"?"active":""} onClick={()=>setTab("PENDING")}>PENDING HANDOVER ({pending.length})</button><button className={tab==="CASHBOOK"?"active":""} onClick={()=>setTab("CASHBOOK")}>CASHBOOK</button><button className={tab==="CLOSE"?"active":""} onClick={()=>setTab("CLOSE")}>CLOSE CASHIER</button></div>
-    <div className="cashierToolbar"><label>FINANCIAL YEAR<select value={fy} onChange={e=>{setFy(e.target.value);setPendingCashPage(1)}}>{years.map(x=><option value={x} key={x}>{x}</option>)}</select></label><button className="cbtn" onClick={load}><RefreshCw size={14}/>REFRESH</button><button className="cbtn" type="button" onClick={()=>navigate('/dms/cashbook/add')}>NEW CASH RECEIPT / PAYMENT</button><button className="cbtn" type="button" onClick={()=>navigate('/dms/transactions/contra')}>CASH ↔ BANK DEPOSIT / WITHDRAWAL</button><button className="cbtn" type="button" onClick={()=>navigate('/dms/cashbook')}>COMPANY CASHBOOK</button></div>
-    {error?<div className="resultBanner bad">{error}</div>:null}
-    {(handoverIntegrity>0||cashbookIntegrity>0||closePreview?.needsReconciliation)&&<div className="resultBanner bad" role="alert">Some old handover snapshots reference deleted, voided or mismatched receipts. They have been excluded from Pending Handover and Cashier Cashbook totals. Any affected received batch needs Superadmin reconciliation before day close; historical posted accounting journals are not silently deleted.</div>}
-    {loading&&!initialized?<div className="state">LOADING CASHIER DATA...</div>:tab==="PENDING"?<CashierPendingHandover fy={fy} pending={pending} unsubmitted={unsubmitted} pendingCashMeta={pendingCashMeta} pendingCashPage={pendingCashPage} setPendingCashPage={setPendingCashPage} busy={busy} receive={receive} refreshOtp={refreshOtp} editBatch={editBatch} deleteBatch={deleteBatch} setIssueTarget={setIssueTarget} setAckTarget={setAckTarget} setAckOtp={setAckOtp} rights={rights} now={now} onReload={load}/>:tab==="CASHBOOK"?<div className="tableWrap"><table className="table"><thead><tr><th>RECEIVED</th><th>BATCH</th><th>SALESPERSON</th><th>RECEIPT</th><th>PARTY</th><th>MODE</th><th className="right">AMOUNT</th><th>CASHIER CLOSE</th></tr></thead><tbody>{cashbook.length?cashbook.map(x=><tr key={x.id}><td>{dt(x.receivedAt)}</td><td>{x.movementNo}</td><td>{x.salespersonName||"—"}</td><td>{x.receiptNo||"—"}</td><td><strong>{x.partyName||"—"}</strong></td><td>{x.mode||"CASH"}{x.receiptType?` / ${x.receiptType}`:""}</td><td className="right">{money(x.amount)}</td><td>{x.cashierCloseStatus==="POSTED"?"CLOSED":x.cashierCloseId?"CLOSING IN PROGRESS":"WITH CASHIER"}</td></tr>):<tr><td colSpan="8" className="state">NO CASHBOOK ENTRIES YET.</td></tr>}</tbody></table></div>:<div className="closeCard"><div className="closeHero"><div><small>{closePreview?.pendingClosing?'RESUME INTERRUPTED CASHIER CLOSE':'PHYSICAL CASH RECEIVED BY CASHIER · UNPOSTED'}</small><strong>{money(expected)}</strong></div><div><small>BATCHES / SALESPERSONS</small><strong>{closePreview?.batchCount||0} / {closePreview?.salespersonCount||0}</strong></div></div><p className="cashierGnote" style={{marginTop:10}}>Cheques held by Cashier (not yet in Company Received): <strong>{money(closePreview?.chequeAmount)}</strong> · {closePreview?.chequeReceiptCount||0} cheque receipt(s). Cash party-ledger entries are posted only by this day-close action; cheques are transferred to Cheque Control for later bank/ledger processing.</p><div className="denomGrid">{DENOMS.map(d=><div className="denomItem" key={d}><label><span>₹{d}</span><span>{money(d*Number(counts[String(d)]||0))}</span></label><input inputMode="numeric" value={counts[String(d)]||""} onChange={e=>setCounts(o=>({...o,[String(d)]:e.target.value.replace(/\D/g,"")}))} placeholder="COUNT"/></div>)}</div><div className="closeTotal"><strong>DENOMINATION TOTAL</strong><strong className={balanced?"good":"bad"}>{money(declared)}</strong></div><textarea className="remark" value={closeRemark} onChange={e=>setCloseRemark(e.target.value)} placeholder="Closing remarks (optional)"/><button className="cbtn primary" style={{marginTop:10,height:42}} disabled={!!closePreview?.needsReconciliation||!balanced||!(expected>0||Number(closePreview?.chequeAmount||0)>0||closePreview?.pendingClosing)||busy==="close"} onClick={closeCashier}>CLOSE CASHIER & TRANSFER CHEQUES</button></div>}
-
-    {issueTarget?<div className="modalShade"><div className="modalCard"><div style={{display:"flex",justifyContent:"space-between"}}><h3>RAISE PARTY CASH ISSUE</h3><button className="cbtn" onClick={()=>setIssueTarget(null)}><X size={14}/></button></div><p><strong>{issueTarget.receipt.customerNameSnapshot}</strong><br/>{issueTarget.receipt.receiptNo} • {money(issueTarget.receipt.amount)}</p><div style={{display:"flex",gap:7,alignItems:"center",color:"#b91c1c",fontSize:11,fontWeight:800}}><AlertTriangle size={16}/>The issue will appear in both the Customer app and Sales Person app.</div><textarea value={issueReason} onChange={e=>setIssueReason(e.target.value)} placeholder="Describe shortage, wrong note, disputed party cash, etc."/><div className="modalActions"><button className="cbtn" onClick={()=>setIssueTarget(null)}>CANCEL</button><button className="cbtn danger" disabled={!issueReason.trim()||busy==="issue"} onClick={raiseIssue}>RAISE ISSUE</button></div></div></div>:null}
-    {ackTarget?<div className="modalShade"><div className="modalCard"><h3>SALESPERSON ISSUE ACKNOWLEDGEMENT OTP</h3><p>Ask <strong>{ackTarget.batch.salespersonName}</strong> for the OTP shown in their app. This confirms that the salesperson knows the party cash has an issue.</p><input value={ackOtp} onChange={e=>setAckOtp(e.target.value.replace(/\D/g,"").slice(0,6))} placeholder="ENTER OTP" inputMode="numeric"/><div className="modalActions"><button className="cbtn" onClick={()=>setAckTarget(null)}>CANCEL</button><button className="cbtn primary" disabled={ackOtp.length<4||busy==="ack"} onClick={acknowledge}>VERIFY OTP</button></div></div></div>:null}
-  </div>;
+ const rights=accessForPath('/dms/cashier');
+ const [fy,setFy]=useState(currentFinancialYear()),[mode,setMode]=useState('ALL'),[holder,setHolder]=useState('ALL');
+ const [query,setQuery]=useState(''),[page,setPage]=useState(1),[data,setData]=useState({items:[],pendingHandovers:[],accountHandovers:[],summary:{},meta:{pages:1,total:0}});
+ const [postingDate,setPostingDate]=useState(()=>new Date().toLocaleDateString('en-CA'));
+ const [loading,setLoading]=useState(false),[busy,setBusy]=useState(''),[error,setError]=useState(''),[notice,setNotice]=useState('');
+ const [selected,setSelected]=useState([]),[expanded,setExpanded]=useState({}),[otpInputs,setOtpInputs]=useState({});
+ const load=useCallback(async()=>{setLoading(true);try{
+  const p=new URLSearchParams({financialYear:fy,page:String(page),limit:'50',channel:mode,holder,search:query});
+  const result=await api(`/collection-workflow/cashier?${p}`);setData(result);setError('');
+ }catch(e){setError(e.message||'Cannot load cashier receipts')}finally{setLoading(false)}},[fy,page,mode,holder,query]);
+ useEffect(()=>{load()},[load]);
+ useEffect(()=>{setSelected([])},[fy,page,mode,holder,query]);
+ const rows=data.items||[],groups=useMemo(()=>{
+  const map=new Map();for(const r of rows){const id=r.collectorId||r.collector||'UNASSIGNED';
+   if(!map.has(id))map.set(id,{id,name:r.collector||'Unassigned Collector',rows:[],amount:0});
+   const g=map.get(id);g.rows.push(r);g.amount+=Number(r.amount||0);}
+  return [...map.values()].sort((a,b)=>a.name.localeCompare(b.name));
+ },[rows]);
+ const selectedRows=rows.filter(x=>selected.includes(x.id)&&canAct(x));
+ const selectedCash=selectedRows.filter(row=>row.channel==='CASH');
+ const alertAction=async(task,fn,success)=>{setBusy(task);setError('');setNotice('');try{await fn();setNotice(success);setSelected([]);await load();}catch(e){setError(e.message||'Request failed')}finally{setBusy('')}};
+ const postCash=()=>{
+  if(!selectedCash.length||selectedCash.length!==selectedRows.length)return setError('Select received, undisputed cash receipts only.');
+  alertAction('post',()=>api('/collection-workflow/cashier/cash/post',apiBody('POST',{
+   financialYear:fy,postingDate,receiptIds:selectedCash.map(row=>row.id)})),
+   'Cash receipts posted to the customer ledgers and Cashbook.');
+ };
+ const editRow=r=>{if(!rights.edit||!canAct(r))return;
+  const remarks=window.prompt('Edit receipt remarks (verified party and amount cannot be changed)',r.remarks||'');if(remarks===null)return;
+  const reason=window.prompt('Reason for correcting receipt details','Cashier correction');if(reason===null)return;
+  alertAction(r.id,()=>api(`/collection-workflow/cashier/${r.id}/notes`,apiBody('PATCH',{financialYear:fy,remarks,reason})),'Receipt remarks updated.');};
+ const disputeRow=r=>{if(!rights.edit||!r||r.status!=='WITH_CASHIER'||r.ledgerPostedAt)return;
+  const hold=upper(r.disputeStatus)==='HOLD';
+  const reason=window.prompt(hold?'Reason for resolving HOLD':'Reason to place receipt on HOLD','');if(!reason||reason.trim().length<5)return;
+  alertAction(r.id,()=>api(`/collection-workflow/cashier/${r.id}/dispute`,apiBody('POST',{financialYear:fy,action:hold?'RESOLVE':'HOLD',reason}))
+   ,hold?'Dispute resolved.':'Receipt placed on HOLD.');};
+ const voidRow=r=>{if(!rights.delete||!canAct(r))return;
+  const reason=window.prompt(`Reason to void ${r.receiptNo}? This retains a permanent audit and does not undo physical handover.`,'');
+  if(!reason||reason.trim().length<5||!window.confirm(`Void unposted receipt ${r.receiptNo}?`))return;
+  alertAction(r.id,()=>api(`/collection-workflow/cashier/${r.id}`,apiBody('DELETE',{financialYear:fy,reason})),'Receipt voided. Reconcile the physical instrument separately.');};
+ const cancelAccounts=b=>{if(!window.confirm('Cancel unverified Accounts OTP request? The cheque(s) will remain with Cashier and can be resubmitted.'))return;
+  alertAction(b.id,()=>api(`/collection-workflow/cashier/cheques/handover/${b.id}/cancel`,apiBody('POST',{financialYear:fy})),
+    'Unverified Accounts request cancelled. Cheques returned to the eligible Cashier list.');};
+ const verifyAccounts=b=>{const otp=String(otpInputs[b.id]||'').trim();if(!/^\d{6}$/.test(otp))return setError('Enter the six-digit Accounts OTP');
+  alertAction(b.id,()=>api(`/collection-workflow/cashier/cheques/handover/${b.id}/verify`,apiBody('POST',{financialYear:fy,otp})),
+   'Accounts OTP verified. Cheque(s) moved to Waiting for Deposit.');};
+ const chooseGroup=g=>{const ids=g.rows.filter(canAct).map(r=>r.id);setSelected(old=>ids.every(x=>old.includes(x))?old.filter(x=>!ids.includes(x)):[...new Set([...old,...ids])]);};
+ const download=()=>{const lines=[['Receipt','Party','Collector','Mode','Amount','Holder','Dispute','Ledger'],...rows.map(r=>[r.receiptNo,r.partyName,r.collector,r.channel,r.amount,r.status,r.disputeStatus,r.ledgerPostedAt?'POSTED':'NOT POSTED'])];
+  const csv=lines.map(row=>row.map(x=>`"${String(x??'').replaceAll('"','""')}"`).join(',')).join('\r\n');const u=URL.createObjectURL(new Blob(['\uFEFF'+csv],{type:'text/csv'}));const a=document.createElement('a');a.href=u;a.download=`cashier-${fy}.csv`;a.click();URL.revokeObjectURL(u);};
+ return <div className="cashierV2">
+  <div className="cashierV2Toolbar">
+   <select aria-label="Financial year" value={fy} onChange={e=>{setFy(e.target.value);setPage(1)}}>{pages.map(y=><option key={y}>{y}</option>)}</select>
+   <select aria-label="Payment mode" value={mode} onChange={e=>{setMode(e.target.value);setPage(1)}}><option value="ALL">Cash + Cheque</option><option value="CASH">Cash</option><option value="CHEQUE">Cheque</option></select>
+   <select aria-label="Holder" value={holder} onChange={e=>{setHolder(e.target.value);setPage(1)}}><option value="ALL">All Custody</option><option value="WITH_COLLECTOR">With Collector</option><option value="HANDOVER_PENDING">Awaiting OTP</option><option value="WITH_CASHIER">With Cashier</option></select>
+   <label className="cashierSearch"><Search size={14}/><input aria-label="Search receipts" value={query} onChange={e=>{setQuery(e.target.value);setPage(1)}} placeholder="Receipt, collector or customer"/></label>
+   <button aria-label="Export visible rows" title="Export current page" onClick={download}><Download size={15}/></button>
+   <div className="cashierInlineStats"><span>Collector <strong>{data.summary?.withCollector||0}</strong></span><span>Cashier <strong>{data.summary?.withCashier||0}</strong></span><span>HOLD <strong>{data.summary?.held||0}</strong></span><span>Cash to post <strong>{cash(data.summary?.unpostedCash)}</strong></span></div>
+  </div>
+  {error&&<div role="alert" className="cashierV2Error">{error}</div>}{notice&&<div role="status" className="cashierV2Success">{notice}</div>}
+  {(data.pendingHandovers||[]).length>0&&<section className="cashierV2OtpTray">
+   {(data.pendingHandovers||[]).map(h=><div key={h.id} className="cashierV2OtpCard"><LockKeyhole size={15}/><span>{h.collector} · {h.movementNo} · {h.count} receipt(s) · {cash(h.amount)} — With Collector until OTP verification</span>
+    {h.otp?<strong title="Share this code only after physically checking the cash/cheques">OTP {h.otp}</strong>:<em>OTP not available for this login / expired</em>}</div>)}
+  </section>}
+  {(data.accountHandovers||[]).length>0&&<section className="cashierV2OtpTray">
+   {(data.accountHandovers||[]).map(b=><div key={b.id} className="cashierV2OtpCard">
+    <LockKeyhole size={15}/><span>Accounts handover · {b.count} cheque(s) · {cash(b.amount)}</span>
+    <input type="text" inputMode="numeric" maxLength={6} placeholder="Accounts OTP" aria-label="Accounts handover OTP" value={otpInputs[b.id]||''} onChange={e=>setOtpInputs(v=>({...v,[b.id]:e.target.value.replace(/\D/g,'').slice(0,6)}))}/>
+    <button className="primary" disabled={!!busy||!rights.edit||new Date(b.expiresAt).getTime()<=Date.now()} onClick={()=>verifyAccounts(b)}>Verify</button>
+    <button disabled={!!busy||!rights.edit} title="Cancel expired or incorrect OTP request, keeping cheques with Cashier" onClick={()=>cancelAccounts(b)}>Cancel / Retry</button>
+   </div>)}
+  </section>}
+  <CashierDayClose financialYear={fy} disabled={!!busy||!rights.edit} onClosed={async result=>{
+    setNotice(`Day Close completed: ${result.cashPosted||0} cash receipts posted; ${result.chequesTransferred||0} cheques transferred to Company Received.`);
+    setSelected([]);await load();
+  }}/>
+  <div className="cashierV2Bulk"><span>{selectedRows.length} eligible selected · {cash(selectedRows.reduce((s,r)=>s+r.amount,0))}</span>
+   <label>Posting date <input type="date" aria-label="Cash ledger posting date" value={postingDate}
+    min={`${fy.slice(0,4)}-04-01`} max={`${Number(fy.slice(0,4))+1}-03-31`} onChange={e=>setPostingDate(e.target.value)}/></label>
+   <button disabled={!!busy||!rights.edit||!selectedCash.length||selectedCash.length!==selectedRows.length} onClick={postCash}>Post Cash to Ledger</button>
+  </div>
+  <div className="cashierV2TableWrap"><table><thead><tr><th>Collector / Salesperson</th><th>Receipts</th><th>Cash</th><th>Cheque</th><th>Total</th><th>Holder</th></tr></thead><tbody>
+   {groups.map(g=>{
+    const opened=expanded[g.id]!==false,eligible=g.rows.filter(canAct),allChosen=eligible.length&&eligible.every(r=>selected.includes(r.id));
+    return <React.Fragment key={g.id}><tr className="cashierV2Group"><td><button className="cashierV2Toggle" onClick={()=>setExpanded(v=>({...v,[g.id]:!opened}))}>{opened?<ChevronDown size={15}/>:<ChevronRight size={15}/>} {g.name}</button></td>
+     <td>{g.rows.length}</td><td>{cash(g.rows.filter(r=>r.channel==='CASH').reduce((s,r)=>s+r.amount,0))}</td>
+     <td>{cash(g.rows.filter(r=>r.channel==='CHEQUE').reduce((s,r)=>s+r.amount,0))}</td><td><strong>{cash(g.amount)}</strong></td>
+     <td><button disabled={!eligible.length} onClick={()=>chooseGroup(g)}>{allChosen?'Unselect eligible':'Select eligible'}</button></td></tr>
+     {opened&&<tr><td colSpan={6} className="cashierV2SubTableCell"><table className="cashierV2Detail"><thead><tr><th>✓</th><th>Receipt</th><th>Party</th><th>Mode</th><th>Amount</th><th>Collected</th><th>Custody</th><th>Dispute</th><th>Ledger</th><th>Actions</th></tr></thead><tbody>
+      {g.rows.map(r=><tr key={r.id} className={upper(r.disputeStatus)==='HOLD'?'cashierV2Hold':''}>
+       <td><input type="checkbox" checked={selected.includes(r.id)} disabled={!canAct(r)} onChange={e=>setSelected(old=>e.target.checked?[...old,r.id]:old.filter(x=>x!==r.id))}/></td>
+       <td>{r.receiptNo}</td><td><strong>{r.partyName}</strong></td><td>{r.channel}{r.channel==='CHEQUE'?<small>#{r.cheque?.chequeNo||'—'}</small>:null}</td>
+       <td>{cash(r.amount)}</td><td>{date(r.date)}</td><td><span className="cashierV2Pill">{r.status.replaceAll('_',' ')}</span></td>
+       <td>{upper(r.disputeStatus)==='HOLD'?<span className="cashierV2BadgeDanger" title={r.disputeRemark}>{r.disputeRemark||'HOLD'}</span>:'—'}</td>
+       <td>{r.ledgerPostedAt?<span className="cashierV2Posted"><Check size={12}/> POSTED</span>:'NOT POSTED'}</td>
+       <td><div className="cashierV2RowActions">
+        <button title="Edit notes" aria-label={`Edit ${r.receiptNo}`} disabled={!rights.edit||!canAct(r)||!!busy} onClick={()=>editRow(r)}><Edit3 size={14}/></button>
+        <button title={upper(r.disputeStatus)==='HOLD'?'Resolve dispute':'Add dispute'} disabled={!rights.edit||r.status!=='WITH_CASHIER'||!!r.ledgerPostedAt||!!busy} onClick={()=>disputeRow(r)}><ShieldAlert size={14}/></button>
+        <button title="Void unposted receipt" disabled={!rights.delete||!canAct(r)||!!busy} onClick={()=>voidRow(r)}><Trash2 size={14}/></button>
+       </div></td></tr>)}
+      </tbody></table></td></tr>}
+    </React.Fragment>})}
+   {!groups.length&&<tr><td colSpan={6} className="cashierV2Empty">{loading?'Loading receipts…':'No matching verified physical collections in this FY.'}</td></tr>}
+  </tbody></table></div>
+  <div className="cashierV2Pager"><span>{data.meta?.total||0} receipts</span><button disabled={page<=1||loading} onClick={()=>setPage(x=>x-1)}>Previous</button><span>Page {page} / {data.meta?.pages||1}</span><button disabled={page>=(data.meta?.pages||1)||loading} onClick={()=>setPage(x=>x+1)}>Next</button></div>
+ </div>;
 }

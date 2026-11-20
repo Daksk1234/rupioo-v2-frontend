@@ -25,7 +25,6 @@ const blank = {
 };
 
 const money = (value) => `₹${Number(value || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-const maskAccount = (value) => { const text = String(value || ""); return text.length <= 4 ? text : `${"•".repeat(Math.min(8, text.length - 4))}${text.slice(-4)}`; };
 const uniq = (arr) => [...new Set(arr.filter(Boolean))];
 
 export default function BankAccountPage() {
@@ -169,31 +168,26 @@ export default function BankAccountPage() {
   };
 
 
-  const primary = useMemo(() => rows.find((row) => row.isPrimary && row.status === "ACTIVE"), [rows]);
-  const fyOpeningTotal = rows.reduce((sum,row)=>sum + (row.fyOpeningBalanceType === "DR" ? -Number(row.fyOpeningBalance || 0) : Number(row.fyOpeningBalance || 0)),0);
 
   return <>
-    <PageHeader title="Bank Accounts" description="Bank master with IFSC lookup and separate opening balance for every financial year." onAdd={() => open(null)} addLabel="Add Bank Account" />
+    <PageHeader title="Bank Accounts" actions={false} />
     {message && <div className="resultBanner good">{message}</div>}{error && <div className="resultBanner bad">{error}</div>}
-
-    <section className="bankSummaryStrip">
-      <div className="bankSummaryIcon"><Landmark size={22}/></div>
-      <div><span>Active Accounts</span><strong>{rows.filter(x => x.status === "ACTIVE").length}</strong></div>
-      <div><span>Primary Bank</span><strong>{primary ? `${primary.bankName} • ${String(primary.accountNumber || "").slice(-4)}` : "Not selected"}</strong></div>
-      <div><span>{selectedFy || "FY"} Opening Total</span><strong>{money(Math.abs(fyOpeningTotal))} {fyOpeningTotal < 0 ? "Dr" : "Cr"}</strong></div>
-    </section>
 
     <section className="panel">
       <div className="toolbar bankToolbar">
         <label>Financial Year <select value={selectedFy} onChange={e => setSelectedFy(e.target.value)}>{years.map(y => <option key={y} value={y}>{y}</option>)}</select></label>
         <div className="searchBox"><Search size={16}/><input value={q} onChange={e=>setQ(e.target.value)} onKeyDown={e=>e.key === "Enter" && load(1)} placeholder="Search bank, branch, account, IFSC…"/></div>
         <select value={status} onChange={e=>{const value=e.target.value;setStatus(value);load(1,value)}}><option value="ACTIVE">Active</option><option value="INACTIVE">Inactive</option><option value="ALL">All</option></select>
-        <button className="btn ghost" onClick={()=>load(1)}><RefreshCw size={15}/>Refresh</button><span className="recordCount">{meta.total || 0} accounts</span>
+        <button className="btn ghost" onClick={()=>load(1)}><RefreshCw size={15}/>Refresh</button>
+        {access.create && <button className="btn primary" onClick={()=>open(null)}><Plus size={15}/>Add Bank Account</button>}
+        <div data-column-studio-anchor="bank-accounts" className="bankAccountsColumnsAnchor" />
+        <span className="recordCount">{meta.total || 0} accounts</span>
       </div>
-      <DataTable rows={rows} columns={[
+      <DataTable rows={rows} className="bankAccountTable" columns={[
         { key:"bankName", label:"Bank", render:row=><button className="masterLinkButton" onClick={()=>open(row)}><div className="bankNameCell"><span className="bankMiniIcon"><Landmark size={14}/></span><span><strong>{row.bankName}</strong><small>{row.branchName || "—"}</small></span>{row.isPrimary && <Star size={13} className="bankStar"/>}</div></button> },
-        { key:"accountHolderName", label:"Account Holder" }, { key:"accountNumber", label:"Account No.", render:row=><span className="monoText">{maskAccount(row.accountNumber)}</span> }, { key:"ifsc", label:"IFSC" }, { key:"accountType", label:"Type" },
+        { key:"accountHolderName", label:"Account Holder" }, { key:"accountNumber", label:"Account No.", width:230, render:row=><span className="monoText bankFullAccountNumber">{String(row.accountNumber || "")}</span> }, { key:"ifsc", label:"IFSC" }, { key:"accountType", label:"Type" },
         { key:"fyOpeningBalance", label:`Opening ${selectedFy || "FY"}`, render:row=>row.fyOpeningConfigured ? `${money(row.fyOpeningBalance)} ${row.fyOpeningBalanceType || "DR"}` : <span className="textWarning">Not set</span> },
+        { key:"fyClosingBalance", label:`Closing ${selectedFy || "FY"}`, width:168, render:row=>`${money(row.fyClosingBalance)} ${row.fyClosingBalanceType || "CR"}` },
         { key:"status", label:"Status", render:row=><StatusBadge value={row.status}/> },
         { key:"edit", label:"", render:row=>access.edit?<button className="iconBtn" title="Edit bank account" onClick={()=>open(row)}><Pencil size={15}/></button>:null },
       ]}/>

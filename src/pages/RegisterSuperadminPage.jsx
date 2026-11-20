@@ -108,6 +108,7 @@ const initialForm = () => ({
   password: "",
   financialYear: currentFinancialYear(),
   financialYears: [currentFinancialYear()],
+  firstFinancialYear: currentFinancialYear(),
   hasMultipleBranches: false,
   branchCount: 1,
   stakeholders: [],
@@ -282,6 +283,8 @@ export default function RegisterSuperadminPage() {
         financialYear: financialYears.includes(current.financialYear)
           ? current.financialYear
           : financialYears[0] || "",
+        firstFinancialYear: financialYears.includes(current.firstFinancialYear)
+          ? current.firstFinancialYear : financialYears[0] || "",
       };
     });
   };
@@ -427,7 +430,7 @@ export default function RegisterSuperadminPage() {
                     <input value={customFinancialYear} onChange={(e)=>setCustomFinancialYear(e.target.value)} placeholder="Add FY e.g. 2028-29"/>
                     <button type="button" onClick={addFinancialYear}>Add Year</button>
                   </div>
-                  {!!form.financialYears.length && <div className="defaultYear"><small>Default FY</small><select value={form.financialYear} onChange={(e)=>setForm({...form,financialYear:e.target.value})}>{form.financialYears.map((year)=><option key={year}>{year}</option>)}</select></div>}
+                  {!!form.financialYears.length && <div className="defaultYear"><small>Default FY</small><select value={form.financialYear} onChange={(e)=>setForm({...form,financialYear:e.target.value})}>{form.financialYears.map((year)=><option key={year}>{year}</option>)}</select><small>First FY</small><select value={form.firstFinancialYear} onChange={(e)=>setForm({...form,firstFinancialYear:e.target.value})}>{form.financialYears.map((year)=><option key={year}>{year}</option>)}</select></div>}
                 </div>
               </div>
 

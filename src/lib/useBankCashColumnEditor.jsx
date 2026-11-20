@@ -80,6 +80,8 @@ export function useBankCashColumnEditor({channel, user, rows, financialYear, onS
             date:isoDate(r.date),debit:String(r.debit??0),credit:String(r.credit??0),
             remarks:String(r.remarks||r.particular||''),
             partyName:String(r.partyNameDisplay||r.matchedPartyName||r.partyName||''),
+            // Party is left unchanged unless explicitly selected in the
+            // dropdown; this also protects BANK/CASH contra movements.
             partyGlobalId:'',partyType:'',partyChangeKey:'__UNCHANGED__',
             original:{date:isoDate(r.date),debit:Number(r.debit||0),credit:Number(r.credit||0),
               remarks:String(r.remarks||r.particular||''),partyName:String(r.partyNameDisplay||r.matchedPartyName||r.partyName||'')},
@@ -117,16 +119,18 @@ export function useBankCashColumnEditor({channel, user, rows, financialYear, onS
 
   const cell = (row, field, fallback) => {
     if (!editing || !selectedColumns.includes(field)) return fallback;
+    if(channel==='cash'&&row.transactionType==='SALES_INVOICE'&&['remarks','debit'].includes(field))
+      return <span title="Cash sales are receipts; particulars use the invoice number">{fallback}</span>;
     const identity = isSuperadmin
       ? {key:bookCorrectionSourceKey(row,channel)} : directVoucherRow(row,channel,user);
     const item = identity && drafts[identity.key];
     if (!item) return <span>{fallback}</span>;
     if(isSuperadmin){
-      if(field==='date')return <input type="date" className="bookInlineInput" value={item.date}
+      if(field==='date')return <input type="date" aria-label={`Date for ${row.transactionId}`} className="bookInlineInput" value={item.date}
         onChange={e=>change(identity.key,'date',e.target.value)}/>;
-      if(field==='remarks')return <input type="text" className="bookInlineInput bookInlineRemarks" value={item.remarks}
+      if(field==='remarks')return <textarea aria-label={`Particulars for ${row.transactionId}`} className="bookInlineInput bookInlineRemarks" value={item.remarks}
         onChange={e=>change(identity.key,'remarks',e.target.value)}/>;
-      if(field==='party')return <select className="bookInlineInput" value={item.partyChangeKey||'__UNCHANGED__'}
+      if(field==='party')return <select aria-label={`Party for ${row.transactionId}`} className="bookInlineInput" value={item.partyChangeKey||'__UNCHANGED__'}
         title="Select an actual party. Both the account movement and party ledger are corrected in one audited journal."
         onChange={e=>{const value=e.target.value;const selected=parties.find(p=>partyValue(p)===value);
           setDrafts(previous=>({...previous,[identity.key]:{...previous[identity.key],
@@ -134,10 +138,10 @@ export function useBankCashColumnEditor({channel, user, rows, financialYear, onS
             partyType:selected?String(selected.type):'',
             partyName:selected?String(selected.name):previous[identity.key].original.partyName,
           }}));}}>
-        <option value="__UNCHANGED__">{item.original.partyName||'Original party'} (keep original)</option>
+        <option value="__UNCHANGED__">{item.original.partyName||'Current party'} (keep current)</option>
         {parties.map(p=><option key={partyValue(p)} value={partyValue(p)}>{partyLabel(p)}</option>)}
       </select>;
-      if(field==='debit'||field==='credit')return <input type="number" min="0" step="0.01"
+      if(field==='debit'||field==='credit')return <input type="number" min="0" step="0.01" aria-label={`${field} amount for ${row.transactionId}`}
         className="bookInlineInput" value={item[field]} onChange={e=>change(identity.key,field,e.target.value)}/>;
       return fallback;
     }
@@ -153,7 +157,7 @@ export function useBankCashColumnEditor({channel, user, rows, financialYear, onS
     }
     if (field === 'date') return <input type="date" aria-label={`Date for ${row.transactionId}`}
       className="bookInlineInput" value={item.date} onChange={e=>change(identity.key,'date',e.target.value)}/>;
-    if (field === 'remarks') return <input type="text" aria-label={`Particulars for ${row.transactionId}`}
+    if (field === 'remarks') return <textarea aria-label={`Particulars for ${row.transactionId}`}
       className="bookInlineInput bookInlineRemarks" value={item.remarks} onChange={e=>change(identity.key,'remarks',e.target.value)}/>;
     if (field === 'debit' || field === 'credit') return <input type="number" min="0.01" step="0.01" aria-label={`${field} amount for ${row.transactionId}`}
       className="bookInlineInput" value={item.amount} onChange={e=>change(identity.key,'amount',e.target.value)}/>;
@@ -178,9 +182,13 @@ export function useBankCashColumnEditor({channel, user, rows, financialYear, onS
   const save = async () => {
     const updates = Object.entries(drafts).filter(([,d])=>changed(d));
     if (!updates.length) {setMessage('No cell values were changed.');cancel();return;}
-    const reason=window.prompt(`Reason for correcting ${updates.length} ${isSuperadmin?'BANK/CASH book entries':'posted vouchers'} (minimum five characters):`);
-    if(reason===null)return;
-    if(reason.trim().length<5)return setError('A reason of at least five characters is required for the accounting audit.');
+    // Save All on BANK is the explicit user confirmation. No second popup is
+    // necessary. The server still receives an audit reason for each change.
+    const reason = channel === 'bank'||isSuperadmin
+      ? `${channel==='bank'?'Bank Statement':'Cashbook'} inline Save All correction (${updates.length} row${updates.length === 1 ? '' : 's'})`
+      : window.prompt(`Reason for correcting ${updates.length} posted vouchers (minimum five characters):`);
+    if (reason === null) return;
+    if (reason.trim().length < 5) return setError('A reason of at least five characters is required for the accounting audit.');
     for (const [,d] of updates) {
       if(d.kind==='superadmin'){
         const debit=Number(d.debit),credit=Number(d.credit);
@@ -195,9 +203,7 @@ export function useBankCashColumnEditor({channel, user, rows, financialYear, onS
       if (!Number.isFinite(Number(d.amount)) || Number(d.amount)<=0 || !/^\d+(?:\.\d{1,2})?$/.test(String(d.amount)))
         return setError('Debit/Credit amount must be positive and have at most two decimals.');
     }
-    if (!window.confirm(isSuperadmin
-      ?`Save ${updates.length} book corrections? The active BANK/CASH balance and accounting journal will be adjusted, with original invoice/OTP/import evidence retained for audit.`
-      :`Save ${updates.length} corrected voucher(s) and their posted journals? Every correction will be audited. Calculated balances will be refreshed.`))return;
+    if (channel !== 'bank' && !isSuperadmin && !window.confirm(`Save ${updates.length} corrected voucher(s) and their posted journals? Every correction will be audited. Calculated balances will be refreshed.`)) return;
     setLoading(true);setError('');
     let saved=0;const failures=[];
     // Existing audited endpoint uses per-voucher optimistic versions and a
@@ -212,6 +218,15 @@ export function useBankCashColumnEditor({channel, user, rows, financialYear, onS
             partyName:d.partyName,partyGlobalId:d.partyGlobalId,partyType:d.partyType,
             reason:reason.trim(),deleted:false,
           })});
+          // Verify the database has the new party, rather than trusting a
+          // 200 response followed by a stale BANK row saying Suspense.
+          {
+            const persisted=await api(`/transactions/book-corrections/verify?book=${channel.toUpperCase()}&financialYear=${encodeURIComponent(financialYear)}&sourceKey=${encodeURIComponent(d.sourceKey)}`,{cache:'no-store'});
+            if(d.partyChangeKey!=='__UNCHANGED__' && (
+              String(persisted?.partyGlobalId||'')!==String(d.partyGlobalId||'') ||
+              String(persisted?.partyType||'')!==String(d.partyType||'')
+            )) throw new Error(`Server still has ${persisted?.partyName||'Suspense Account'} for this ${channel==='cash'?'Cashbook':'Bank Statement'} row. Please refresh and retry.`);
+          }
           saved++;
           setDrafts(previous=>{const next={...previous};delete next[key];return next;});
           continue;

@@ -125,6 +125,7 @@ const initialForm = () => ({
   password: "",
   financialYear: currentFinancialYear(),
   financialYears: [currentFinancialYear()],
+  firstFinancialYear: currentFinancialYear(),
   hasMultipleBranches: false,
   branchCount: 1,
   planCode: "",
@@ -386,7 +387,8 @@ export default function SuperadminPage() {
       const nextDefault = nextYears.includes(current.financialYear)
         ? current.financialYear
         : nextYears[0] || "";
-      return { ...current, financialYears: nextYears, financialYear: nextDefault };
+      return { ...current, financialYears: nextYears, financialYear: nextDefault,
+        firstFinancialYear: nextYears.includes(current.firstFinancialYear) ? current.firstFinancialYear : nextYears[0] || '' };
     });
   };
 
@@ -796,6 +798,10 @@ export default function SuperadminPage() {
                         {(form.financialYears || []).map((year) => (
                           <option key={year} value={year}>{year}</option>
                         ))}
+                      </select>
+                      <small>First FY:</small>
+                      <select value={form.firstFinancialYear || ""} onChange={e => setForm({ ...form, firstFinancialYear: e.target.value })}>
+                        {(form.financialYears || []).map(year => <option key={year} value={year}>{year}</option>)}
                       </select>
                     </div>
                   )}

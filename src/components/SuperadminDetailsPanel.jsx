@@ -110,6 +110,7 @@ export default function SuperadminDetailsPanel({
       const profile = result.companyProfile || {};
       setEditForm({
         gstin: profile.gstin || result.user?.tenantKey || "",
+        name: result.user?.name || "",
         companyName: profile.companyName || "",
         tradeName: profile.tradeName || "",
         mobile: profile.mobile || "",
@@ -127,6 +128,7 @@ export default function SuperadminDetailsPanel({
         gstTaxpayerType: profile.gstVerification?.taxpayerType || "",
         gstConstitution: profile.gstVerification?.constitution || "",
         financialYear: profile.financialYear || "",
+        firstFinancialYear: profile.firstFinancialYear || (profile.financialYears || [])[0] || "",
         financialYears: (profile.financialYears || []).join(", "),
         hasMultipleBranches: Boolean(profile.hasMultipleBranches),
         branchCount: Number(profile.branchCount || 1),
@@ -235,6 +237,8 @@ export default function SuperadminDetailsPanel({
         branchCount: Number(editForm.branchCount || 1),
         graceDays: Number(editForm.graceDays || 0),
       };
+      const removedYears = (profile.financialYears || []).filter(y => !payload.financialYears.includes(y));
+      if (removedYears.length && !window.confirm(`Remove ${removedYears.join(', ')}? Empty FY databases will be deleted from MongoDB. FYs containing data will be protected.`)) return;
       const saved = await saveWithGstTenantDecision({
         path: `/access/superadmins/${superadminId}`,
         method: "PUT",
@@ -472,6 +476,7 @@ export default function SuperadminDetailsPanel({
                     ["City", profile.city],
                     ["State", profile.state],
                     ["Default FY", profile.financialYear],
+                    ["First FY", profile.firstFinancialYear || (profile.financialYears || [])[0]],
                     ["Financial Years", (profile.financialYears || []).join(", ")],
                     ["Branches", profile.branchCount || 1],
                     ["Created", fmtDateTime(profile.createdAt)],
@@ -543,6 +548,7 @@ export default function SuperadminDetailsPanel({
                     <strong>GST / tenant mismatch detected:</strong> Current tenantKey is {profile.tenantKey || user.tenantKey || "—"}; requested GSTIN is {cleanGstin(editForm.gstin)}. Saving will ask whether to migrate all company data to the GST-based tenantKey.
                   </div>
                 )}
+                <label><span>Superadmin Name</span><input value={editForm.name || ""} onChange={(e) => setEditForm({ ...editForm, name: e.target.value })} /></label>
                 <label><span>Company Name</span><input value={editForm.companyName || ""} onChange={(e) => setEditForm({ ...editForm, companyName: e.target.value })} /></label>
                 <label><span>Trade Name</span><input value={editForm.tradeName || ""} onChange={(e) => setEditForm({ ...editForm, tradeName: e.target.value })} /></label>
                 <label><span>Email</span><input type="email" value={editForm.email || ""} onChange={(e) => setEditForm({ ...editForm, email: e.target.value })} /></label>
@@ -564,7 +570,16 @@ export default function SuperadminDetailsPanel({
                 <label><span>Contact</span><input value={editForm.bankDetails?.contactNo||""} readOnly/></label>
                 <label className="wide"><span>Bank Address</span><input value={editForm.bankDetails?.bankAddress||""} readOnly/></label>
                 <label><span>Default FY</span><input value={editForm.financialYear || ""} onChange={(e) => setEditForm({ ...editForm, financialYear: e.target.value })} placeholder="2026-27" /></label>
-                <label className="wide"><span>Financial Years</span><input value={editForm.financialYears || ""} onChange={(e) => setEditForm({ ...editForm, financialYears: e.target.value })} placeholder="2025-26, 2026-27" /></label>
+                <label className="wide"><span>Financial Years</span><input value={editForm.financialYears || ""} onChange={(e) => {
+                  const years=cleanYears(e.target.value);
+                  setEditForm({ ...editForm, financialYears: e.target.value,
+                    firstFinancialYear: years.includes(editForm.firstFinancialYear) ? editForm.firstFinancialYear : years[0] || "",
+                    financialYear: years.includes(editForm.financialYear) ? editForm.financialYear : years[0] || "",
+                  });
+                }} placeholder="2025-26, 2026-27" /><small>Removing an FY deletes only its empty MongoDB year database. Years with records are protected.</small></label>
+                <label><span>First FY (Company)</span><select value={editForm.firstFinancialYear || ""} onChange={(e) => setEditForm({ ...editForm, firstFinancialYear: e.target.value })}>
+                  {cleanYears(editForm.financialYears).map(year=><option key={year} value={year}>{year}</option>)}
+                </select></label>
                 <label><span>No. of Branches</span><input type="number" min="1" value={editForm.branchCount || 1} onChange={(e) => setEditForm({ ...editForm, branchCount: e.target.value, hasMultipleBranches: Number(e.target.value) > 1 })} /></label>
                 <label><span>Grace Days</span><input type="number" min="0" max="365" value={editForm.graceDays || 0} onChange={(e) => setEditForm({ ...editForm, graceDays: e.target.value })} /></label>
                 <label className="check wide"><input type="checkbox" checked={Boolean(editForm.autoRenew)} onChange={(e) => setEditForm({ ...editForm, autoRenew: e.target.checked })} /><span>Auto-renew preference</span></label>

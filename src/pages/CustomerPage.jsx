@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -36,6 +36,7 @@ import {
 } from "../lib/ifscLookup.js";
 import { accessForPath } from "../lib/permissionAccess.js";
 import { currentFinancialYear } from "../lib/financialYear.js";
+import {applyCustomerFill, customerFillFields, customerFillValue, customerFormFromGst, normalizeCustomerGstin} from "../lib/customerFormRules.js";
 
 const digits = (v) => String(v || "").replace(/\D/g, "");
 const cityKey = (v) =>
@@ -94,7 +95,7 @@ const emptyBank = () => ({
   accountNumber: "",
   accountName: "",
 });
-const blankCustomer = () => ({
+export const blankCustomer = () => ({
   sourceLeadId: "",
   firstName: "",
   lastName: "",
@@ -530,7 +531,22 @@ export default function CustomerPage({
     loadTransportMatches({ ...form, regionType: mode });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [form.pincode, form.city, firmLocation.city]);
-  const change = (k, v) => setForm((f) => ({ ...f, [k]: v }));
+  const gstLookupSequence = useRef(0);
+  const formRef = useRef(form);
+  formRef.current = form;
+  const gstRequests = useRef(new Map());
+  const lookupCustomerGst = useCallback(gstin => {
+    if (!gstRequests.current.has(gstin)) {
+      const request = api(`/reference/gst/search?gstin=${encodeURIComponent(gstin)}`)
+        .finally(() => gstRequests.current.delete(gstin));
+      gstRequests.current.set(gstin, request);
+    }
+    return gstRequests.current.get(gstin);
+  }, []);
+  const change = (k, v) => {
+    if (k === "gstin") gstLookupSequence.current++;
+    setForm(f => ({...f,[k]:v,...(k === "gstin" ? {gstApiVerified:false} : {})}));
+  };
   const applyCustomerScan = async (values) => {
     const bank = {
       ...emptyBank(),
@@ -615,20 +631,20 @@ export default function CustomerPage({
       if (!prev) return prev;
       const rows = prev.rows.map((row, i) => {
         if (i !== index) return row;
-        const next = { ...row, [key]: value };
+        const next = { ...row, [key]: value, ...(key === "gstin" ? {gstApiVerified:false,_gstLookupDone:""} : {}) };
         delete next._serverError;
         return next;
       });
       return { ...prev, rows };
     });
-  const replaceBulkReviewRow = (index, nextRow) =>
+  const replaceBulkReviewRow = (index, nextRow, sourceRow) =>
     setBulkReview((prev) =>
       prev
         ? {
             ...prev,
             rows: prev.rows.map((row, i) =>
-              i === index
-                ? { ...row, ...nextRow, _serverError: undefined }
+              (sourceRow == null ? i === index : row.sourceRow === sourceRow)
+                ? { ...row, ...(typeof nextRow === "function" ? nextRow(row) : nextRow), _serverError: undefined }
                 : row,
             ),
           }
@@ -638,19 +654,45 @@ export default function CustomerPage({
     setBulkReview((prev) =>
       prev ? { ...prev, rows: prev.rows.filter((_, i) => i !== index) } : prev,
     );
-  const applyBulkReviewValue = (key, value) =>
-    setBulkReview((prev) =>
-      prev
-        ? {
-            ...prev,
-            rows: prev.rows.map((row) => {
-              const next = { ...row, [key]: value };
-              delete next._serverError;
-              return next;
-            }),
-          }
-        : prev,
-    );
+  const applyBulkReviewValue = async (key, rawValue) => {
+    const value = customerFillValue(key,rawValue,{grades,salesUsers});
+    setBulkBusy(true);
+    let lookup = {},warning = "";
+    try {
+      try {
+        if (key === "gstin") {
+          lookup.gst = await lookupCustomerGst(value);
+          const pin = digits(lookup.gst.principalAddressRaw?.pncd).slice(0,6);
+          if (pin.length === 6) lookup.pin = await api(`/access/pincode-lookup/${pin}`);
+        }
+        if (["pincode","ownerPincode"].includes(key)) lookup.pin = await api(`/access/pincode-lookup/${value}`);
+        if (key === "bankDetails.ifsc") lookup.bankFields = bankFieldsFromIfsc(await lookupIfscMaster(value));
+        const pin = key === "pincode" ? value : key === "gstin" ? digits(lookup.gst?.principalAddressRaw?.pncd).slice(0,6) : "";
+        if (pin.length === 6) lookup.assignment = await api(`/access/assignment-options?pincode=${pin}`);
+      } catch (error) {warning = ` Lookup: ${error.message}`;}
+      setBulkReview(previous => previous ? {...previous,rows:previous.rows.map(row => {
+        let next = applyCustomerFill(row,key,value,{grades,bankFields:lookup.bankFields});
+        if (lookup.gst) next = {...customerFormFromGst(next,lookup.gst,value),_gstLookupDone:value};
+        if (lookup.pin) {
+          const pin = lookup.pin,first = pin.alternatives?.[0] || pin;
+          if (key === "ownerPincode") Object.assign(next,{ownerArea:first.area || "",ownerCity:first.city || first.area || "",ownerDistrict:first.district || "",ownerState:first.state || ""});
+          else Object.assign(next,{area:first.area || "",city:first.city || first.area || "",district:first.district || "",state:first.state || ""});
+        }
+        if (lookup.assignment) next.salespersonId = lookup.assignment.autoUserId || ((lookup.assignment.users || []).some(user => String(user._id) === String(next.salespersonId)) ? next.salespersonId : "");
+        return next;
+      })} : previous);
+      return `Applied ${customerFillFields.find(field => field.key === key)?.label} to all customers.${warning}`;
+    } finally {setBulkBusy(false);}
+  };
+  const lookupBulkReviewGst = async (index,gstin) => {
+    const sourceRow = bulkReview?.rows?.[index]?.sourceRow;
+    if (sourceRow == null) return;
+    try {
+      const result = await lookupCustomerGst(gstin);
+      setBulkReview(previous => previous ? {...previous,rows:previous.rows.map(row => row.sourceRow === sourceRow && normalizeCustomerGstin(row.gstin) === gstin
+        ? {...customerFormFromGst(row,result,gstin),_gstLookupDone:gstin,_serverError:undefined} : row)} : previous);
+    } catch (error) {setBulkNotice(error.message);}
+  };
   const continueToFullBulkReview = () => {
     setBulkReview((prev) =>
       prev ? { ...prev, rows: (prev.rows || []).map(bulkRowToFullForm) } : prev,
@@ -796,102 +838,20 @@ export default function CustomerPage({
       }));
   };
   const searchGst = async (gstinValue = form.gstin) => {
+    const gstin = normalizeCustomerGstin(gstinValue);
+    if (gstin.length !== 15) return;
+    const sequence = ++gstLookupSequence.current;
+    setMsg("Searching the Global Customer Registry, then the GST API if needed...");
     try {
-      const gstin = String(gstinValue || "")
-        .trim()
-        .toUpperCase()
-        .replace(/[^0-9A-Z]/g, "")
-        .slice(0, 15);
-      if (gstin.length !== 15) return;
-
-      setMsg("Searching GST details...");
-      const r = await api(
-        `/reference/gst/search?gstin=${encodeURIComponent(gstin)}`,
-      );
-      const principal = r.principalAddressRaw || {};
-      const additional = r.additionalAddressRaw || {};
-      const p = digits(principal.pncd || form.pincode).slice(0, 6);
-
-      setForm((f) => ({
-        ...f,
-        gstin: r.gstin || gstin,
-        gstApiVerified: true,
-        pan: r.pan || f.pan || "",
-        ownerName: r.ownerName || r.legalName || f.ownerName,
-        tradeName: r.businessName || r.tradeName || f.tradeName,
-        legalName:
-          r.businessName ||
-          r.tradeName ||
-          r.legalName ||
-          f.legalName,
-        registrationType: gstTypeFromApi(r.taxpayerType),
-        businessType:
-          r.businessType ||
-          (Array.isArray(r.natureOfBusiness)
-            ? r.natureOfBusiness.join(", ")
-            : f.businessType),
-        firmType: r.constitution || f.firmType,
-        gstStatus: r.status || f.gstStatus,
-        gstRange: r.jurisdictionCentre || f.gstRange,
-        eInvoiceStatus: r.eInvoiceStatus || f.eInvoiceStatus,
-        filingFrequency:
-          r.filingFrequency === null || r.filingFrequency === undefined
-            ? ""
-            : String(r.filingFrequency),
-        address: r.principalAddress || f.address,
-        address2: r.additionalAddress || f.address2,
-        pincode: p || f.pincode,
-        area: principal.locality || f.area,
-        city: principal.loc || f.city,
-        district: principal.dst || f.district,
-        state: principal.stcd || f.state,
-        businessLatitude: geoValue(
-          r.businessLatitude ??
-            r.principalGeo?.latitude ??
-            principal.lt ??
-            principal.lat ??
-            principal.latitude,
-        ),
-        businessLongitude: geoValue(
-          r.businessLongitude ??
-            r.principalGeo?.longitude ??
-            principal.lg ??
-            principal.lng ??
-            principal.lon ??
-            principal.longitude,
-        ),
-        additionalLatitude: geoValue(
-          r.additionalLatitude ??
-            r.additionalGeo?.latitude ??
-            additional.lt ??
-            additional.lat ??
-            additional.latitude,
-        ),
-        additionalLongitude: geoValue(
-          r.additionalLongitude ??
-            r.additionalGeo?.longitude ??
-            additional.lg ??
-            additional.lng ??
-            additional.lon ??
-            additional.longitude,
-        ),
-        additionalPincode: digits(additional.pncd).slice(0, 6),
-        additionalArea: additional.locality || "",
-        additionalCity: additional.loc || "",
-        additionalDistrict: additional.dst || "",
-        additionalState: additional.stcd || "",
-      }));
-
-      // Keep the existing pincode master + salesperson-assignment workflow.
-      if (p.length === 6) await lookupPincode("company", p);
-      setMsg(
-        r.additionalPlaces?.length > 1
-          ? `GST details loaded. ${r.additionalPlaces.length} additional places were returned; the first additional address is shown in the form.`
-          : "GST details loaded from AppyFlow.",
-      );
-    } catch (e) {
-      setMsg(e.message);
-    }
+      const result = await lookupCustomerGst(gstin);
+      if (sequence !== gstLookupSequence.current || normalizeCustomerGstin(formRef.current.gstin) !== gstin) return;
+      setForm(current => normalizeCustomerGstin(current.gstin) === gstin ? customerFormFromGst(current, result, gstin) : current);
+      const pincode = digits(result.principalAddressRaw?.pncd).slice(0,6);
+      if (pincode.length === 6) await lookupPincode("company",pincode);
+      if (sequence === gstLookupSequence.current) setMsg(result.source === "GLOBAL_CUSTOMER_REGISTRY"
+        ? "Customer details loaded from the Global Customer Registry."
+        : "Customer details loaded from the GST API.");
+    } catch (error) {if (sequence === gstLookupSequence.current) setMsg(error.message);}
   };
   const captureGeo = () =>
     navigator.geolocation
@@ -1446,6 +1406,1109 @@ export default function CustomerPage({
             </div>
           </div>
         </section>
+        <CustomerFormFields
+          form={form}
+          setForm={setForm}
+          change={change}
+          edit={edit}
+          searchGst={searchGst}
+          lookupPincode={lookupPincode}
+          selectArea={selectArea}
+          companyAreas={companyAreas}
+          ownerAreas={ownerAreas}
+          assignment={assignment}
+          loadAssignment={loadAssignment}
+          firmLocation={firmLocation}
+          deliveryMode={deliveryMode}
+          transportRequired={transportRequired}
+          transporterBusy={transporterBusy}
+          transporterMatches={transporterMatches}
+          transporterMatchType={transporterMatchType}
+          grades={grades}
+          setGrades={setGrades}
+          updateBank={updateBank}
+          changeBankIfsc={changeBankIfsc}
+          lookupIfsc={lookupIfsc}
+          removeBank={removeBank}
+          addBank={addBank}
+          captureGeo={captureGeo}
+        />
+        {["SUPERADMIN", "MASTER"].includes(
+          String(user?.role || "").toUpperCase(),
+        ) && (
+          <div className="resultBanner good">
+            Customers created by Superadmin/Master are activated immediately and
+            do not require Customer Approval.
+          </div>
+        )}
+        <div className="formActions" style={{ marginBottom: 24 }}>
+          {edit && canDeleteCustomers && (
+            <button className="btn dangerBtn" onClick={() => deleteCustomer(edit)}>
+              <Trash2 /> Delete Customer
+            </button>
+          )}
+          <button className="btn ghost" onClick={() => setShow(false)}>
+            Cancel
+          </button>
+          <button className="btn primary" onClick={save}>
+            {edit
+              ? "Update Customer"
+              : ["SUPERADMIN", "MASTER"].includes(
+                    String(user?.role || "").toUpperCase(),
+                  )
+                ? "Create & Activate Customer"
+                : "Create Customer"}
+          </button>
+        </div>
+      </>
+    );
+
+  return (
+    <>
+      {!embedded && (
+        <PageHeader
+          title={approvalsOnly ? "Customer Approvals" : "Customers"}
+          description="Full customer master and pincode-based salesperson assignment."
+        />
+      )}
+      {msg && <div className="resultBanner good">{msg}</div>}
+      {!approvalsOnly && (
+        <PageHeader
+          title="Customer Master"
+          description="Previous DMS fields, assignment and multiple bank accounts."
+          onAdd={openCreate}
+          addLabel="Create Customer"
+        />
+      )}
+      {!approvalsOnly && (
+        <>
+          <section className="panel" style={{ padding: 12, marginBottom: 12 }}>
+            <div className="toolbar">
+              <div>
+                <strong>Customer Bulk Upload</strong>
+                <div className="tableSubText">
+                  File is reviewed first. You can edit every uploaded row before
+                  anything is written to the database.
+                </div>
+              </div>
+              <div className="toolbarActions">
+                {isSuperAdmin && (
+                  <button
+                    className="btn ghost"
+                    disabled={downloadingData}
+                    onClick={downloadCustomerData}
+                  >
+                    <Download size={15} />
+                    {downloadingData ? "Downloading..." : "Download Data"}
+                  </button>
+                )}
+                <button
+                  className="btn ghost"
+                  onClick={downloadCustomerBulkTemplate}
+                >
+                  <Download size={15} />
+                  Template
+                </button>
+                <button
+                  className="btn primary"
+                  disabled={bulkBusy}
+                  onClick={() => bulkUploadInput.current?.click()}
+                >
+                  <Upload size={15} />
+                  {bulkBusy ? "Reading..." : "Bulk Upload & Review"}
+                </button>
+                <input
+                  ref={bulkUploadInput}
+                  hidden
+                  type="file"
+                  accept=".xlsx,.xls,.csv"
+                  onChange={(e) => previewCustomerBulk(e.target.files?.[0])}
+                />
+              </div>
+            </div>
+          </section>
+          {bulkNotice && (
+            <div
+              className={`resultBanner ${bulkNotice.toLowerCase().includes("need correction") || bulkNotice.toLowerCase().includes("error") ? "bad" : "good"}`}
+            >
+              {bulkNotice}
+            </div>
+          )}
+          <BulkTools
+            endpoint="/customers"
+            fields={bulkFields}
+            editFields={bulkFields.filter((f) => !f.noBulkEdit)}
+            selectedIds={selected}
+            onClear={() => setSelected([])}
+            onDone={() => load(1)}
+            allowUpload={false}
+            allowDelete={canDeleteCustomers}
+            deleteText="Bulk Delete"
+            templateName="customers-bulk-template.csv"
+          />
+        </>
+      )}
+      <section className="panel">
+        <div className="toolbar">
+          <div className="searchBox">
+            <Search />
+            <input
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && load(1)}
+              placeholder="Search customer..."
+            />
+          </div>
+          <div className="toolbarActions">
+            {!approvalsOnly && (
+              <button
+                type="button"
+                className="btn primary"
+                disabled={savingAllCustomers || Object.keys(listDrafts).length === 0}
+                onClick={(e) => saveAllCustomerListRows(e)}
+                title="Save all edited customer rows in one request"
+              >
+                {savingAllCustomers ? "Saving All..." : `Save All Changes (${Object.keys(listDrafts).length})`}
+              </button>
+            )}
+            <button className="btn ghost" onClick={() => load()}>
+              <RefreshCw />
+              Refresh
+            </button>
+            {canDeleteCustomers && (
+              <button
+                className="btn dangerBtn"
+                disabled={deletingAll}
+                onClick={deleteAllCustomers}
+              >
+                <Trash2 />
+                {deletingAll ? "Deleting..." : "Delete All"}
+              </button>
+            )}
+          </div>
+        </div>
+        {!approvalsOnly && (
+          <div className="customerTypeTabs" role="tablist" aria-label="Customer type">
+            {[
+              ["ALL", "All"],
+              ["DEBITOR", "Debtors"],
+              ["CREDITOR", "Creditors"],
+              ["BOTH", "Both"],
+              ["OTHER", "Other"],
+            ].map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                className={`btn ${customerType === value ? "primary" : "ghost"}`}
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setCustomerType(value);
+                  setPage(1);
+                }}
+              >
+                {label} ({Number(typeCounts?.[value] || 0)})
+              </button>
+            ))}
+          </div>
+        )}
+        <DataTable
+          rows={rows}
+          selectable={!approvalsOnly}
+          selectedIds={selected}
+          onToggle={toggle}
+          onToggleAll={toggleAll}
+          rowId={(r) => r?.globalCustomerId || r?._id || r?.id || "customer-row"}
+          columns={[
+            {
+              key: "localName",
+              label: "Customer",
+              render: (r) => (
+                <div className="customerCell">
+                  <EditMasterLink onClick={() => openEdit(r)}>
+                    {safeText(r?.localName, "Unnamed Customer")}
+                  </EditMasterLink>
+                  <small>{safeText(r?.displayIdentifier, "—")}</small>
+                </div>
+              ),
+            },
+            {
+              key: "gstin",
+              label: "GSTIN",
+              render: (r) => {
+                const gst = (r?.global?.gstins || [])[0] || {};
+                const verified = String(gst?.status || "").toUpperCase() === "VERIFIED";
+                return <div><span>{safeText(gst?.value, "—")}</span>{verified && <small style={{display:"block",fontWeight:700}}>✓ Verified GSTIN</small>}</div>;
+              },
+            },
+            {
+              key: "transporter",
+              label: "Transporter",
+              render: (r) => {
+                if (String(r?.partyType || "").toUpperCase() === "CREDITOR") return <small>Not required</small>;
+                const mapped = Array.isArray(r?.assignedTransporters) ? r.assignedTransporters : [];
+                if (!mapped.length) return <small>Not mapped</small>;
+                return (
+                  <div>
+                    {mapped.map((t, index) => (
+                      <div key={`${t.transporterId || t.globalTransporterId || index}`}>
+                        {t.transporterName || "Transporter"}
+                      </div>
+                    ))}
+                    <small>{r.transporterMatchType === "PINCODE" ? "Exact pincode" : r.transporterMatchType === "CITY" ? "City fallback" : "Auto mapped"}</small>
+                  </div>
+                );
+              },
+            },
+            {
+              key: "salesperson",
+              label: "Sales Person",
+              render: (r) => String(r?.partyType || "").toUpperCase() === "CREDITOR" ? <small>Not required</small> : (
+                <select onClick={(e) => e.stopPropagation()} value={rowDraftValue(r, "salespersonId", r?.salespersonId || "")} onChange={(e) => setRowDraft(r, "salespersonId", e.target.value)}>
+                  <option value="">Select Sales Person</option>
+                  {salesUsers.map((u) => <option key={u._id} value={u._id}>{u.name}</option>)}
+                </select>
+              ),
+            },
+            {
+              key: "password",
+              label: "Password",
+              render: (r) => (
+                <input onClick={(e) => e.stopPropagation()} type="password" value={rowDraftValue(r, "password", "")} placeholder={r?.portalLoginEnabled ? "Set new password" : "Set password"} onChange={(e) => setRowDraft(r, "password", e.target.value)} />
+              ),
+            },
+            {
+              key: "paymentType",
+              label: "Payment Type",
+              render: (r) => (
+                <select onClick={(e) => e.stopPropagation()} value={rowDraftValue(r, "paymentType", r?.paymentType || "CASH")} onChange={(e) => setRowDraft(r, "paymentType", e.target.value)}>
+                  <option value="CASH">Cash</option><option value="CREDIT">Credit</option>
+                </select>
+              ),
+            },
+            {
+              key: "openingBalance",
+              label: "Opening Balance",
+              render: (r) => (
+                <input onClick={(e) => e.stopPropagation()} type="number" value={rowDraftValue(r, "openingBalance", Number(r?.accountingProfile?.openingBalance || 0))} onChange={(e) => setRowDraft(r, "openingBalance", e.target.value)} style={{width:110}} />
+              ),
+            },
+            {
+              key: "gradeCode",
+              label: "Grade",
+              render: (r) => (
+                <select onClick={(e) => e.stopPropagation()} value={rowDraftValue(r, "gradeCode", r?.gradeCode || "")} onChange={(e) => setRowDraft(r, "gradeCode", e.target.value)}>
+                  <option value="">No Grade</option>
+                  {grades.map((g) => <option key={g._id || g.code} value={g.code}>{g.name || g.code}</option>)}
+                </select>
+              ),
+            },
+            {
+              key: "saveCustomer",
+              label: "Save",
+              render: (r) => {
+                const id = r?.globalCustomerId;
+                const dirty = Boolean(Object.keys(listDrafts[id] || {}).length);
+                return (
+                  <button
+                    type="button"
+                    className="btn primary"
+                    disabled={!dirty || savingCustomerId === id}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      saveCustomerListRow(r, e);
+                    }}
+                    title={dirty ? "Save all changed customer assignments and terms" : "No changes"}
+                  >
+                    {savingCustomerId === id ? "Saving..." : "Save"}
+                  </button>
+                );
+              },
+            },
+            {
+              key: "pincode",
+              label: "Pincode",
+              render: (r) => safeText(billingAddressOf(r?.addresses)?.pincode, "—"),
+            },
+            {
+              key: "status",
+              label: "Status",
+              render: (r) => <StatusBadge value={safeText(r?.status, "—")} />,
+            },
+            ...(approvalsOnly ? [{
+              key: "actions",
+              label: "Actions",
+              render: (r) => canApprove(user) ? (
+                <button title="Review Customer" onClick={() => reviewCustomer(r)}><UserCheck /></button>
+              ) : null,
+            }] : []),
+          ]}
+        />
+        <div className="pagination">
+          <button disabled={page <= 1} onClick={() => load(page - 1)}>
+            <ChevronLeft />
+          </button>
+          <span>
+            Page {page} / {meta.pages || 1} • {meta.total || 0}
+          </span>
+          <button disabled={page >= meta.pages} onClick={() => load(page + 1)}>
+            <ChevronRight />
+          </button>
+        </div>
+      </section>
+
+      <style>{`.customerTypeTabs{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 14px}.customerTypeTabs .btn{min-width:auto}`}</style>
+      {bulkReview && bulkStage === "QUICK" && (
+        <CustomerBulkReviewModal
+          review={bulkReview}
+          busy={bulkBusy}
+          onClose={() => {
+            setBulkReview(null);
+            setBulkStage("QUICK");
+          }}
+          onChangeRow={updateBulkReviewRow}
+          onRemoveRow={removeBulkReviewRow}
+          onApplyAll={applyBulkReviewValue}
+          onChangeGst={(index,value) => lookupBulkReviewGst(index,value)}
+          onContinue={continueToFullBulkReview}
+        />
+      )}
+      {bulkReview && bulkStage === "FULL" && (
+        <CustomerBulkFullReviewModal
+          review={bulkReview}
+          busy={bulkBusy}
+          grades={grades}
+          setGrades={setGrades}
+          firmLocation={firmLocation}
+          lookupCustomerGst={lookupCustomerGst}
+          onApplyAll={applyBulkReviewValue}
+          onBack={() => setBulkStage("QUICK")}
+          onClose={() => {
+            setBulkReview(null);
+            setBulkStage("QUICK");
+          }}
+          onChangeRow={replaceBulkReviewRow}
+          onRemoveRow={removeBulkReviewRow}
+          onImport={commitCustomerBulk}
+        />
+      )}
+      {review && (
+        <div className="modalOverlay">
+          <section className="panel modalPanel extraWideModal">
+            <div className="formTitle">
+              <div>
+                <h3>Customer Approval</h3>
+                <span>{review.localName}</span>
+              </div>
+              <button className="iconBtn" onClick={() => setReview(null)}>
+                <X />
+              </button>
+            </div>
+            <div className="approvalCards">
+              <div>
+                <span>Customer</span>
+                <strong>{review.localName}</strong>
+              </div>
+              <div>
+                <span>Owner</span>
+                <strong>{review.ownerName || "—"}</strong>
+              </div>
+              <div>
+                <span>Payment</span>
+                <strong>{review.paymentType}</strong>
+                <small>
+                  ₹{Number(review.creditLimit || 0).toLocaleString("en-IN")}
+                </small>
+              </div>
+            </div>
+            <div className="formActions">
+              <button
+                className="btn ghost danger"
+                onClick={() => approval("REJECT")}
+              >
+                Reject
+              </button>
+              <button
+                className="btn ghost"
+                onClick={() => approval("SEND_BACK")}
+              >
+                Send Back
+              </button>
+              <button
+                className="btn primary"
+                onClick={() => approval("APPROVE")}
+              >
+                Approve
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
+      {view360 && (
+        <div className="modalOverlay">
+          <section className="panel modalPanel extraWideModal">
+            <div className="formTitle">
+              <div>
+                <h3>{view360.company?.localName} — Customer 360°</h3>
+              </div>
+              <button className="iconBtn" onClick={() => setView360(null)}>
+                <X />
+              </button>
+            </div>
+            <div className="toolbar">
+              <label>
+                Financial Year{" "}
+                <input value={fy} onChange={(e) => setFy(e.target.value)} />
+              </label>
+            </div>
+            <div className="approvalCards">
+              <div>
+                <span>Sales</span>
+                <strong>
+                  ₹
+                  {Number(view360.financial?.sales || 0).toLocaleString(
+                    "en-IN",
+                  )}
+                </strong>
+              </div>
+              <div>
+                <span>Receipts</span>
+                <strong>
+                  ₹
+                  {Number(view360.financial?.receipts || 0).toLocaleString(
+                    "en-IN",
+                  )}
+                </strong>
+              </div>
+              <div>
+                <span>Outstanding</span>
+                <strong>
+                  ₹
+                  {Number(view360.financial?.outstanding || 0).toLocaleString(
+                    "en-IN",
+                  )}
+                </strong>
+              </div>
+              <div>
+                <span>Owner</span>
+                <strong>{view360.company?.ownerName || "—"}</strong>
+              </div>
+            </div>
+          </section>
+        </div>
+      )}
+    </>
+  );
+}
+
+export function CustomerBulkReviewModal({
+  review,
+  busy,
+  onClose,
+  onChangeRow,
+  onRemoveRow,
+  onApplyAll,
+  onChangeGst,
+  onContinue,
+}) {
+  const rows = review?.rows || [];
+  const incompleteCount = rows.filter(
+    (row) => customerBulkErrors(row).length,
+  ).length;
+  return (
+    <div className="modalOverlay">
+      <section
+        className="panel modalPanel"
+        style={{
+          width: "96vw",
+          maxWidth: "1600px",
+          height: "90vh",
+          display: "flex",
+          flexDirection: "column",
+        }}
+      >
+        <div className="formTitle">
+          <div>
+            <h3>Step 1 of 2 — Quick Customer Preview</h3>
+            <span>
+              {review.fileName || "Uploaded file"} • {rows.length} row(s) •{" "}
+              <b style={{ color: incompleteCount ? "#b54708" : "#067647" }}>
+                {incompleteCount
+                  ? `${incompleteCount} have missing basic fields — allowed here`
+                  : "Basic fields available"}
+              </b>
+            </span>
+          </div>
+          <button className="iconBtn" onClick={onClose}>
+            <X />
+          </button>
+        </div>
+        <div className="resultBanner good" style={{ marginBottom: 10 }}>
+          <CheckCircle2 size={16} />
+          <div>
+            <strong>Nothing is saved during this preview.</strong>
+            <span>
+              Blank cells are allowed. Make quick spreadsheet-style corrections
+              here, then continue to the full expandable customer forms.
+            </span>
+          </div>
+        </div>
+        <CustomerBulkFillAll busy={busy} count={rows.length} onApplyAll={onApplyAll}/>
+        <div
+          className="tableWrap"
+          style={{
+            overflow: "auto",
+            flex: 1,
+            border: "1px solid var(--border, #d0d5dd)",
+            borderRadius: 10,
+          }}
+        >
+          <table
+            style={{ minWidth: Math.max(1600, bulkUploadFields.length * 150) }}
+          >
+            <thead>
+              <tr>
+                <th
+                  style={{
+                    position: "sticky",
+                    left: 0,
+                    zIndex: 4,
+                    background: "var(--panel,#fff)",
+                  }}
+                >
+                  Row
+                </th>
+                <th
+                  style={{
+                    position: "sticky",
+                    left: 58,
+                    zIndex: 4,
+                    background: "var(--panel,#fff)",
+                  }}
+                >
+                  Status
+                </th>
+                {bulkUploadFields.map((f) => (
+                  <th key={f.key}>{f.label}</th>
+                ))}
+                <th>Remove</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row, index) => {
+                const errors = customerBulkErrors(row);
+                return (
+                  <tr
+                    key={`${row.sourceRow || index}-${index}`}
+                    style={
+                      errors.length
+                        ? { background: "rgba(181,71,8,.04)" }
+                        : undefined
+                    }
+                  >
+                    <td
+                      style={{
+                        position: "sticky",
+                        left: 0,
+                        zIndex: 2,
+                        background: "inherit",
+                        fontWeight: 700,
+                      }}
+                    >
+                      {row.sourceRow || index + 2}
+                    </td>
+                    <td
+                      style={{
+                        position: "sticky",
+                        left: 58,
+                        zIndex: 2,
+                        background: "inherit",
+                        minWidth: 190,
+                      }}
+                    >
+                      {errors.length ? (
+                        <span
+                          title={errors.join(" • ")}
+                          style={{
+                            display: "inline-flex",
+                            gap: 5,
+                            alignItems: "center",
+                            color: "#b54708",
+                          }}
+                        >
+                          <AlertTriangle size={14} />
+                          Incomplete — can continue
+                        </span>
+                      ) : (
+                        <span
+                          style={{
+                            display: "inline-flex",
+                            gap: 5,
+                            alignItems: "center",
+                            color: "#067647",
+                          }}
+                        >
+                          <CheckCircle2 size={14} />
+                          Looks good
+                        </span>
+                      )}
+                    </td>
+                    {bulkUploadFields.map((field) => (
+                      <td
+                        key={field.key}
+                        style={{
+                          minWidth: field.key.includes("address") ? 220 : 145,
+                        }}
+                      >
+                        <BulkReviewInput
+                          field={field}
+                          value={row[field.key] ?? ""}
+                          onChange={(value) => {
+                            const next = field.key === "gstin" ? normalizeCustomerGstin(value) : value;
+                            onChangeRow(index, field.key, next);
+                            if (field.key === "gstin" && next.length === 15) onChangeGst(index, next);
+                          }}
+                        />
+                      </td>
+                    ))}
+                    <td>
+                      <button
+                        className="iconBtn"
+                        title="Remove row from this import"
+                        onClick={() => onRemoveRow(index)}
+                      >
+                        <Trash2 size={15} />
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+        <div
+          className="formActions"
+          style={{ paddingTop: 12, justifyContent: "space-between" }}
+        >
+          <div className="tableSubText">
+            Step 1 never blocks because of empty cells. Step 2 contains the
+            complete Create Customer form for every row.
+          </div>
+          <div className="toolbarActions">
+            <button className="btn ghost" onClick={onClose}>
+              Cancel Import
+            </button>
+            <button
+              className="btn primary"
+              disabled={busy || !rows.length}
+              onClick={onContinue}
+            >
+              Continue to Full Customer Forms <ChevronRight size={16} />
+            </button>
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function BulkReviewInput({ field, value, onChange, compact = false }) {
+  if (field.type === "select")
+    return (
+      <select
+        style={compact ? { minWidth: 160 } : undefined}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+      >
+        <option value=""></option>
+        {(field.options || []).map((option) => (
+          <option key={option} value={option}>
+            {String(option).replaceAll("_", " ")}
+          </option>
+        ))}
+      </select>
+    );
+  return (
+    <input
+      style={compact ? { minWidth: 180 } : undefined}
+      type={field.type === "number" ? "number" : "text"}
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+    />
+  );
+}
+
+export function CustomerBulkFullReviewModal({
+  review,
+  busy,
+  grades,
+  setGrades,
+  firmLocation,
+  lookupCustomerGst,
+  onApplyAll,
+  onBack,
+  onClose,
+  onChangeRow,
+  onRemoveRow,
+  onImport,
+}) {
+  const rows = review?.rows || [];
+  const [openRows, setOpenRows] = useState(() => ({ 0: true }));
+  const invalidCount = rows.filter(
+    (row) => customerBulkErrors(row).length,
+  ).length;
+  const toggle = (index) =>
+    setOpenRows((prev) => ({ ...prev, [index]: !prev[index] }));
+  const openAll = () =>
+    setOpenRows(Object.fromEntries(rows.map((_, i) => [i, true])));
+  const closeAll = () => setOpenRows({});
+  return (
+    <div className="modalOverlay">
+      <section
+        className="panel modalPanel"
+        style={{
+          width: "96vw",
+          maxWidth: "1500px",
+          height: "94vh",
+          display: "flex",
+          flexDirection: "column",
+          padding: 0,
+          overflow: "hidden",
+        }}
+      >
+        <div
+          className="formTitle"
+          style={{
+            padding: "16px 18px",
+            borderBottom: "1px solid var(--border,#d0d5dd)",
+          }}
+        >
+          <div>
+            <h3>Step 2 of 2 — Full Customer Form Review</h3>
+            <span>
+              {review.fileName || "Uploaded file"} • {rows.length} customer(s) •
+              expand each customer and review the same details used in Create
+              Customer
+            </span>
+          </div>
+          <button className="iconBtn" onClick={onClose}>
+            <X />
+          </button>
+        </div>
+        <div style={{ padding: "12px 18px 0" }}>
+          <div className="resultBanner good">
+            <CheckCircle2 size={16} />
+            <div>
+              <strong>Still nothing has been imported.</strong>
+              <span>
+                Every uploaded value is prefilled below. Complete only what you
+                want now; use the expandable forms to inspect the full customer
+                profile.
+              </span>
+            </div>
+          </div>
+        </div>
+        <div style={{padding:"0 18px"}}><CustomerBulkFillAll busy={busy} count={rows.length} onApplyAll={onApplyAll}/></div>
+        <div
+          className="toolbar"
+          style={{ padding: "10px 18px", flexWrap: "wrap" }}
+        >
+          <div className="toolbarActions">
+            <button className="btn ghost" onClick={openAll}>
+              Expand All
+            </button>
+            <button className="btn ghost" onClick={closeAll}>
+              Collapse All
+            </button>
+          </div>
+          <div className="tableSubText">
+            {invalidCount
+              ? `${invalidCount} customer(s) still miss the minimum identity needed for final import. Other blank fields are okay.`
+              : "All customers have minimum identity fields."}
+          </div>
+        </div>
+        <div style={{ flex: 1, overflow: "auto", padding: "0 18px 18px" }}>
+          <style>{`
+    .bulkCustomerAccordion{border:1px solid var(--border,#d0d5dd);border-radius:12px;margin-bottom:12px;overflow:hidden;background:var(--panel,#fff)}
+    .bulkCustomerAccordionHeader{width:100%;border:0;background:transparent;display:grid;grid-template-columns:36px minmax(220px,1.4fr) minmax(160px,1fr) minmax(140px,.8fr) minmax(150px,.8fr) 120px;gap:10px;align-items:center;text-align:left;padding:13px 14px;cursor:pointer}
+    .bulkCustomerAccordionHeader:hover{background:rgba(16,24,40,.025)}
+    .bulkCustomerAccordionBody{padding:14px;border-top:1px solid var(--border,#d0d5dd);background:rgba(16,24,40,.012)}
+    .bulkRowStatus{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:700}
+    @media(max-width:1100px){.bulkCustomerAccordionHeader{grid-template-columns:32px 1fr 120px}.bulkHideSmall{display:none}}
+   `}</style>
+          {rows.map((row, index) => {
+            const errors = customerBulkErrors(row);
+            const open = Boolean(openRows[index]);
+            return (
+              <div
+                className="bulkCustomerAccordion"
+                key={`${row.sourceRow || index}-${index}`}
+              >
+                <div style={{ display: "flex", alignItems: "stretch" }}>
+                  <button
+                    className="bulkCustomerAccordionHeader"
+                    onClick={() => toggle(index)}
+                  >
+                    <ChevronRight
+                      size={18}
+                      style={{
+                        transform: open ? "rotate(90deg)" : "none",
+                        transition: "transform .15s",
+                      }}
+                    />
+                    <div>
+                      <strong>
+                        {row.legalName ||
+                          `Customer Row ${row.sourceRow || index + 2}`}
+                      </strong>
+                      <div className="tableSubText">
+                        Uploaded row {row.sourceRow || index + 2}
+                      </div>
+                    </div>
+                    <div className="bulkHideSmall">
+                      <strong>
+                        {row.gstin ||
+                          row.pan ||
+                          row.ownerPan ||
+                          "No GST/PAN yet"}
+                      </strong>
+                      <div className="tableSubText">Identity</div>
+                    </div>
+                    <div className="bulkHideSmall">
+                      <strong>{row.pincode || "—"}</strong>
+                      <div className="tableSubText">Pincode</div>
+                    </div>
+                    <div className="bulkHideSmall">
+                      <strong>
+                        {row.ownerMobile || row.companyContactNumber || "—"}
+                      </strong>
+                      <div className="tableSubText">Contact</div>
+                    </div>
+                    <div>
+                      {errors.length ? (
+                        <span
+                          className="bulkRowStatus"
+                          style={{ color: "#b42318" }}
+                        >
+                          <AlertTriangle size={14} />
+                          Needs identity
+                        </span>
+                      ) : (
+                        <span
+                          className="bulkRowStatus"
+                          style={{ color: "#067647" }}
+                        >
+                          <CheckCircle2 size={14} />
+                          Importable
+                        </span>
+                      )}
+                    </div>
+                  </button>
+                  <button
+                    className="iconBtn"
+                    style={{ margin: "10px 10px 10px 0", alignSelf: "center" }}
+                    title="Remove customer from this import"
+                    onClick={() => onRemoveRow(index)}
+                  >
+                    <Trash2 size={16} />
+                  </button>
+                </div>
+                {open && (
+                  <div className="bulkCustomerAccordionBody">
+                    <BulkCustomerExpandedForm
+                      row={row}
+                      index={index}
+                      grades={grades}
+                      setGrades={setGrades}
+                      firmLocation={firmLocation}
+                      lookupCustomerGst={lookupCustomerGst}
+                      onChange={(next) => onChangeRow(index, next, row.sourceRow)}
+                    />
+                    {errors.length > 0 && (
+                      <div
+                        className="resultBanner bad"
+                        style={{ marginTop: 12 }}
+                      >
+                        <AlertTriangle size={16} />
+                        <div>
+                          <strong>
+                            Minimum identity still required for this row
+                          </strong>
+                          <span>{errors.join(" • ")}</span>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+        <div
+          className="formActions"
+          style={{
+            padding: "12px 18px",
+            borderTop: "1px solid var(--border,#d0d5dd)",
+            justifyContent: "space-between",
+            background: "var(--panel,#fff)",
+          }}
+        >
+          <button className="btn ghost" onClick={onBack}>
+            <ChevronLeft size={16} />
+            Back to Quick Preview
+          </button>
+          <div className="toolbarActions">
+            <button className="btn ghost" onClick={onClose}>
+              Cancel Import
+            </button>
+            <button
+              className="btn primary"
+              disabled={busy || !rows.length}
+              onClick={onImport}
+            >
+              {busy
+                ? "Importing..."
+                : `Final Import ${rows.length} Customer${rows.length === 1 ? "" : "s"}`}
+            </button>
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function BulkCustomerExpandedForm({row, grades = [], setGrades, firmLocation = {}, onChange, lookupCustomerGst}) {
+  const [companyAreas,setCompanyAreas] = useState([]);
+  const [ownerAreas,setOwnerAreas] = useState([]);
+  const [assignment,setAssignment] = useState({users:[],requiresSelection:false,autoUserId:""});
+  const [transporterMatches,setTransporterMatches] = useState([]);
+  const [transporterMatchType,setTransporterMatchType] = useState("NONE");
+  const [transporterBusy,setTransporterBusy] = useState(false);
+  const [localMsg,setLocalMsg] = useState("");
+  const rowRef = useRef(row);
+  rowRef.current = row;
+  const gstSequence = useRef(0);
+  const setForm = update => onChange(current => typeof update === "function" ? update(current) : update);
+  const patch = values => setForm(current => ({...current,...values}));
+  const change = (key,value) => {
+    if (key === "gstin") gstSequence.current++;
+    patch({[key]:value,...(key === "gstin" ? {gstApiVerified:false,_gstLookupDone:""} : {})});
+  };
+  const form = {...blankCustomer(),...row,bankDetails:Array.isArray(row.bankDetails) && row.bankDetails.length ? row.bankDetails : [emptyBank()]};
+  const updateBank = (index,key,value) => setForm(current => ({...current,bankDetails:(current.bankDetails || [emptyBank()]).map((bank,i) => i === index ? {...bank,[key]:value} : bank)}));
+  const addBank = () => setForm(current => ({...current,bankDetails:[...(current.bankDetails || []),emptyBank()]}));
+  const removeBank = index => setForm(current => ({...current,bankDetails:current.bankDetails.filter((_,i) => i !== index)}));
+  const lookupIfsc = async (index,raw) => {
+    const code = normalizeIfsc(raw);
+    try {
+      const auto = bankFieldsFromIfsc(await lookupIfscMaster(code));
+      setForm(current => ({...current,bankDetails:current.bankDetails.map((bank,i) => i === index && normalizeIfsc(bank.ifsc) === code ? {...bank,...auto} : bank)}));
+      setLocalMsg(`Bank details loaded for ${code}`);
+    } catch (error) {setLocalMsg(error.message);}
+  };
+  const changeBankIfsc = (index,value) => {
+    const code = normalizeIfsc(value).slice(0,11);
+    updateBank(index,"ifsc",code);
+    if (code.length === 11) lookupIfsc(index,code);
+  };
+  const loadAssignment = async pin => {
+    const p = digits(pin).slice(0,6);
+    if (p.length !== 6) {setAssignment({users:[],requiresSelection:false,autoUserId:""});return;}
+    try {
+      const result = await api(`/access/assignment-options?pincode=${p}`);
+      if (rowRef.current.pincode !== p) return;
+      setAssignment(result);
+      setForm(current => ({...current,salespersonId:result.autoUserId || ((result.users || []).some(user => String(user._id) === String(current.salespersonId)) ? current.salespersonId : "")}));
+    } catch (error) {setLocalMsg(error.message);}
+  };
+  const lookupPincode = async (kind,raw) => {
+    const p = digits(raw).slice(0,6),key = kind === "owner" ? "ownerPincode" : "pincode";
+    patch({[key]:p});
+  };
+  useEffect(() => {
+    let cancelled = false;
+    const p = digits(row.pincode).slice(0,6);
+    if (p.length !== 6) {setCompanyAreas([]);setAssignment({users:[],requiresSelection:false,autoUserId:""});return;}
+    api(`/access/pincode-lookup/${p}`).then(result => {
+      if (cancelled) return;
+      const areas = result.alternatives?.length ? result.alternatives : [result],first = areas[0] || result;
+      setCompanyAreas(areas);
+      setForm(current => {
+        if (digits(current.pincode).slice(0,6) !== p) return current;
+        const selected = areas.find(area => area.area === current.area) || first;
+        return {...current,pincode:p,area:selected.area || "",city:selected.city || selected.area || result.city || "",district:selected.district || result.district || "",state:selected.state || result.state || "",serviceArea:current.serviceArea || selected.area || ""};
+      });
+    }).catch(error => {if (!cancelled) setLocalMsg(error.message);});
+    loadAssignment(p);
+    return () => {cancelled = true;};
+  },[row.pincode]);
+  useEffect(() => {
+    let cancelled = false;
+    const p = digits(row.ownerPincode).slice(0,6);
+    if (p.length !== 6) {setOwnerAreas([]);return;}
+    api(`/access/pincode-lookup/${p}`).then(result => {
+      if (cancelled) return;
+      const areas = result.alternatives?.length ? result.alternatives : [result],first = areas[0] || result;
+      setOwnerAreas(areas);
+      setForm(current => {
+        if (digits(current.ownerPincode).slice(0,6) !== p) return current;
+        const selected = areas.find(area => area.area === current.ownerArea) || first;
+        return {...current,ownerArea:selected.area || "",ownerCity:selected.city || selected.area || result.city || "",ownerDistrict:selected.district || result.district || "",ownerState:selected.state || result.state || ""};
+      });
+    }).catch(error => {if (!cancelled) setLocalMsg(error.message);});
+    return () => {cancelled = true;};
+  },[row.ownerPincode]);
+  useEffect(() => {
+    let cancelled = false;
+    const p = digits(row.pincode).slice(0,6),city = String(row.city || "");
+    if (p.length !== 6 && !city) {setTransporterMatches([]);setTransporterMatchType("NONE");return;}
+    setTransporterBusy(true);
+    api(`/operations/transporters/customer-match?pincode=${encodeURIComponent(p)}&city=${encodeURIComponent(city)}`).then(result => {
+      if (!cancelled) {setTransporterMatches(result.items || []);setTransporterMatchType(result.matchType || "NONE");}
+    }).catch(error => {if (!cancelled) setLocalMsg(error.message);}).finally(() => {if (!cancelled) setTransporterBusy(false);});
+    return () => {cancelled = true;};
+  },[row.pincode,row.city]);
+  const selectArea = (kind,value) => {
+    const first = (kind === "owner" ? ownerAreas : companyAreas).find(area => area.area === value);
+    if (!first) return;
+    patch(kind === "owner" ? {ownerArea:value,ownerCity:first.city || value,ownerDistrict:first.district || "",ownerState:first.state || ""}
+      : {area:value,city:first.city || value,district:first.district || "",state:first.state || ""});
+  };
+  const searchGst = async raw => {
+    const gstin = normalizeCustomerGstin(raw);
+    if (gstin.length !== 15) return;
+    const sequence = ++gstSequence.current;
+    setLocalMsg("Searching Global Customer Registry, then GST API if needed...");
+    try {
+      const result = await lookupCustomerGst(gstin);
+      if (sequence !== gstSequence.current || normalizeCustomerGstin(rowRef.current.gstin) !== gstin) return;
+      setForm(current => normalizeCustomerGstin(current.gstin) === gstin ? {...customerFormFromGst(current,result,gstin),_gstLookupDone:gstin} : current);
+      setLocalMsg(result.source === "GLOBAL_CUSTOMER_REGISTRY" ? "Customer details loaded from the Global Customer Registry." : "Customer details loaded from the GST API.");
+    } catch (error) {if (sequence === gstSequence.current) setLocalMsg(error.message);}
+  };
+  useEffect(() => {
+    const gstin = normalizeCustomerGstin(row.gstin);
+    if (gstin.length === 15 && row._gstLookupDone !== gstin) searchGst(gstin);
+    return () => {gstSequence.current++;};
+  },[row.gstin]);
+  const captureGeo = () => navigator.geolocation ? navigator.geolocation.getCurrentPosition(position => change("geotagging",`${position.coords.latitude},${position.coords.longitude}`),error => setLocalMsg(error.message),{enableHighAccuracy:true}) : setLocalMsg("Geolocation not supported");
+  const transportRequired = needsTransport(row.city,firmLocation.city);
+  const deliveryMode = !row.city ? "PENDING" : transportRequired ? "OUTSIDE" : "LOCAL";
+  return <>
+    {localMsg && <div className={`resultBanner ${/loaded|searching/i.test(localMsg) ? "good" : "bad"}`} role="status">{localMsg}</div>}
+    <CustomerFormFields form={form} setForm={setForm} change={change} edit={null} searchGst={searchGst}
+      lookupPincode={lookupPincode} selectArea={selectArea} companyAreas={companyAreas} ownerAreas={ownerAreas}
+      assignment={assignment} loadAssignment={loadAssignment} firmLocation={firmLocation} deliveryMode={deliveryMode}
+      transportRequired={transportRequired} transporterBusy={transporterBusy} transporterMatches={transporterMatches}
+      transporterMatchType={transporterMatchType} grades={grades} setGrades={setGrades}
+      updateBank={updateBank} changeBankIfsc={changeBankIfsc} lookupIfsc={lookupIfsc} removeBank={removeBank}
+      addBank={addBank} captureGeo={captureGeo} autoFocusGst={false}/>
+  </>;
+}
+
+export function CustomerFormFields({form, setForm, change, edit, searchGst, lookupPincode, selectArea, companyAreas, ownerAreas, assignment, loadAssignment, firmLocation, deliveryMode, transportRequired, transporterBusy, transporterMatches, transporterMatchType, grades, setGrades, updateBank, changeBankIfsc, lookupIfsc, removeBank, addBank, captureGeo, autoFocusGst = true}) {
+  return <>
         <style>{`
    .customerCreateColumns{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;align-items:start;margin-bottom:16px}
    .customerCreateColumn{display:flex;flex-direction:column;gap:16px;min-width:0}
@@ -1460,7 +2523,7 @@ export default function CustomerPage({
                 <label>
                   GSTIN *
                   <input
-                    autoFocus
+                    autoFocus={autoFocusGst}
                     value={form.gstin}
                     onChange={(e) => {
                       const gstin = String(e.target.value || "")
@@ -1475,7 +2538,7 @@ export default function CustomerPage({
                     autoComplete="off"
                   />
                   <small className="fieldHint">
-                    GST details search automatically after all 15 characters are entered.
+                    Searches the Global Customer Registry first, then the GST API when no customer is found.
                   </small>
                 </label>
                 <label>
@@ -2096,1862 +3159,39 @@ export default function CustomerPage({
             </section>
           </div>
         </div>
-        {["SUPERADMIN", "MASTER"].includes(
-          String(user?.role || "").toUpperCase(),
-        ) && (
-          <div className="resultBanner good">
-            Customers created by Superadmin/Master are activated immediately and
-            do not require Customer Approval.
-          </div>
-        )}
-        <div className="formActions" style={{ marginBottom: 24 }}>
-          {edit && canDeleteCustomers && (
-            <button className="btn dangerBtn" onClick={() => deleteCustomer(edit)}>
-              <Trash2 /> Delete Customer
-            </button>
-          )}
-          <button className="btn ghost" onClick={() => setShow(false)}>
-            Cancel
-          </button>
-          <button className="btn primary" onClick={save}>
-            {edit
-              ? "Update Customer"
-              : ["SUPERADMIN", "MASTER"].includes(
-                    String(user?.role || "").toUpperCase(),
-                  )
-                ? "Create & Activate Customer"
-                : "Create Customer"}
-          </button>
-        </div>
-      </>
-    );
 
-  return (
-    <>
-      {!embedded && (
-        <PageHeader
-          title={approvalsOnly ? "Customer Approvals" : "Customers"}
-          description="Full customer master and pincode-based salesperson assignment."
-        />
-      )}
-      {msg && <div className="resultBanner good">{msg}</div>}
-      {!approvalsOnly && (
-        <PageHeader
-          title="Customer Master"
-          description="Previous DMS fields, assignment and multiple bank accounts."
-          onAdd={openCreate}
-          addLabel="Create Customer"
-        />
-      )}
-      {!approvalsOnly && (
-        <>
-          <section className="panel" style={{ padding: 12, marginBottom: 12 }}>
-            <div className="toolbar">
-              <div>
-                <strong>Customer Bulk Upload</strong>
-                <div className="tableSubText">
-                  File is reviewed first. You can edit every uploaded row before
-                  anything is written to the database.
-                </div>
-              </div>
-              <div className="toolbarActions">
-                {isSuperAdmin && (
-                  <button
-                    className="btn ghost"
-                    disabled={downloadingData}
-                    onClick={downloadCustomerData}
-                  >
-                    <Download size={15} />
-                    {downloadingData ? "Downloading..." : "Download Data"}
-                  </button>
-                )}
-                <button
-                  className="btn ghost"
-                  onClick={downloadCustomerBulkTemplate}
-                >
-                  <Download size={15} />
-                  Template
-                </button>
-                <button
-                  className="btn primary"
-                  disabled={bulkBusy}
-                  onClick={() => bulkUploadInput.current?.click()}
-                >
-                  <Upload size={15} />
-                  {bulkBusy ? "Reading..." : "Bulk Upload & Review"}
-                </button>
-                <input
-                  ref={bulkUploadInput}
-                  hidden
-                  type="file"
-                  accept=".xlsx,.xls,.csv"
-                  onChange={(e) => previewCustomerBulk(e.target.files?.[0])}
-                />
-              </div>
-            </div>
-          </section>
-          {bulkNotice && (
-            <div
-              className={`resultBanner ${bulkNotice.toLowerCase().includes("need correction") || bulkNotice.toLowerCase().includes("error") ? "bad" : "good"}`}
-            >
-              {bulkNotice}
-            </div>
-          )}
-          <BulkTools
-            endpoint="/customers"
-            fields={bulkFields}
-            editFields={bulkFields.filter((f) => !f.noBulkEdit)}
-            selectedIds={selected}
-            onClear={() => setSelected([])}
-            onDone={() => load(1)}
-            allowUpload={false}
-            allowDelete={canDeleteCustomers}
-            deleteText="Bulk Delete"
-            templateName="customers-bulk-template.csv"
-          />
-        </>
-      )}
-      <section className="panel">
-        <div className="toolbar">
-          <div className="searchBox">
-            <Search />
-            <input
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && load(1)}
-              placeholder="Search customer..."
-            />
-          </div>
-          <div className="toolbarActions">
-            {!approvalsOnly && (
-              <button
-                type="button"
-                className="btn primary"
-                disabled={savingAllCustomers || Object.keys(listDrafts).length === 0}
-                onClick={(e) => saveAllCustomerListRows(e)}
-                title="Save all edited customer rows in one request"
-              >
-                {savingAllCustomers ? "Saving All..." : `Save All Changes (${Object.keys(listDrafts).length})`}
-              </button>
-            )}
-            <button className="btn ghost" onClick={() => load()}>
-              <RefreshCw />
-              Refresh
-            </button>
-            {canDeleteCustomers && (
-              <button
-                className="btn dangerBtn"
-                disabled={deletingAll}
-                onClick={deleteAllCustomers}
-              >
-                <Trash2 />
-                {deletingAll ? "Deleting..." : "Delete All"}
-              </button>
-            )}
-          </div>
-        </div>
-        {!approvalsOnly && (
-          <div className="customerTypeTabs" role="tablist" aria-label="Customer type">
-            {[
-              ["ALL", "All"],
-              ["DEBITOR", "Debtors"],
-              ["CREDITOR", "Creditors"],
-              ["BOTH", "Both"],
-              ["OTHER", "Other"],
-            ].map(([value, label]) => (
-              <button
-                key={value}
-                type="button"
-                className={`btn ${customerType === value ? "primary" : "ghost"}`}
-                onClick={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  setCustomerType(value);
-                  setPage(1);
-                }}
-              >
-                {label} ({Number(typeCounts?.[value] || 0)})
-              </button>
-            ))}
-          </div>
-        )}
-        <DataTable
-          rows={rows}
-          selectable={!approvalsOnly}
-          selectedIds={selected}
-          onToggle={toggle}
-          onToggleAll={toggleAll}
-          rowId={(r) => r?.globalCustomerId || r?._id || r?.id || "customer-row"}
-          columns={[
-            {
-              key: "localName",
-              label: "Customer",
-              render: (r) => (
-                <div className="customerCell">
-                  <EditMasterLink onClick={() => openEdit(r)}>
-                    {safeText(r?.localName, "Unnamed Customer")}
-                  </EditMasterLink>
-                  <small>{safeText(r?.displayIdentifier, "—")}</small>
-                </div>
-              ),
-            },
-            {
-              key: "gstin",
-              label: "GSTIN",
-              render: (r) => {
-                const gst = (r?.global?.gstins || [])[0] || {};
-                const verified = String(gst?.status || "").toUpperCase() === "VERIFIED";
-                return <div><span>{safeText(gst?.value, "—")}</span>{verified && <small style={{display:"block",fontWeight:700}}>✓ Verified GSTIN</small>}</div>;
-              },
-            },
-            {
-              key: "transporter",
-              label: "Transporter",
-              render: (r) => {
-                if (String(r?.partyType || "").toUpperCase() === "CREDITOR") return <small>Not required</small>;
-                const mapped = Array.isArray(r?.assignedTransporters) ? r.assignedTransporters : [];
-                if (!mapped.length) return <small>Not mapped</small>;
-                return (
-                  <div>
-                    {mapped.map((t, index) => (
-                      <div key={`${t.transporterId || t.globalTransporterId || index}`}>
-                        {t.transporterName || "Transporter"}
-                      </div>
-                    ))}
-                    <small>{r.transporterMatchType === "PINCODE" ? "Exact pincode" : r.transporterMatchType === "CITY" ? "City fallback" : "Auto mapped"}</small>
-                  </div>
-                );
-              },
-            },
-            {
-              key: "salesperson",
-              label: "Sales Person",
-              render: (r) => String(r?.partyType || "").toUpperCase() === "CREDITOR" ? <small>Not required</small> : (
-                <select onClick={(e) => e.stopPropagation()} value={rowDraftValue(r, "salespersonId", r?.salespersonId || "")} onChange={(e) => setRowDraft(r, "salespersonId", e.target.value)}>
-                  <option value="">Select Sales Person</option>
-                  {salesUsers.map((u) => <option key={u._id} value={u._id}>{u.name}</option>)}
-                </select>
-              ),
-            },
-            {
-              key: "password",
-              label: "Password",
-              render: (r) => (
-                <input onClick={(e) => e.stopPropagation()} type="password" value={rowDraftValue(r, "password", "")} placeholder={r?.portalLoginEnabled ? "Set new password" : "Set password"} onChange={(e) => setRowDraft(r, "password", e.target.value)} />
-              ),
-            },
-            {
-              key: "paymentType",
-              label: "Payment Type",
-              render: (r) => (
-                <select onClick={(e) => e.stopPropagation()} value={rowDraftValue(r, "paymentType", r?.paymentType || "CASH")} onChange={(e) => setRowDraft(r, "paymentType", e.target.value)}>
-                  <option value="CASH">Cash</option><option value="CREDIT">Credit</option>
-                </select>
-              ),
-            },
-            {
-              key: "openingBalance",
-              label: "Opening Balance",
-              render: (r) => (
-                <input onClick={(e) => e.stopPropagation()} type="number" value={rowDraftValue(r, "openingBalance", Number(r?.accountingProfile?.openingBalance || 0))} onChange={(e) => setRowDraft(r, "openingBalance", e.target.value)} style={{width:110}} />
-              ),
-            },
-            {
-              key: "gradeCode",
-              label: "Grade",
-              render: (r) => (
-                <select onClick={(e) => e.stopPropagation()} value={rowDraftValue(r, "gradeCode", r?.gradeCode || "")} onChange={(e) => setRowDraft(r, "gradeCode", e.target.value)}>
-                  <option value="">No Grade</option>
-                  {grades.map((g) => <option key={g._id || g.code} value={g.code}>{g.name || g.code}</option>)}
-                </select>
-              ),
-            },
-            {
-              key: "saveCustomer",
-              label: "Save",
-              render: (r) => {
-                const id = r?.globalCustomerId;
-                const dirty = Boolean(Object.keys(listDrafts[id] || {}).length);
-                return (
-                  <button
-                    type="button"
-                    className="btn primary"
-                    disabled={!dirty || savingCustomerId === id}
-                    onClick={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      saveCustomerListRow(r, e);
-                    }}
-                    title={dirty ? "Save all changed customer assignments and terms" : "No changes"}
-                  >
-                    {savingCustomerId === id ? "Saving..." : "Save"}
-                  </button>
-                );
-              },
-            },
-            {
-              key: "pincode",
-              label: "Pincode",
-              render: (r) => safeText(billingAddressOf(r?.addresses)?.pincode, "—"),
-            },
-            {
-              key: "status",
-              label: "Status",
-              render: (r) => <StatusBadge value={safeText(r?.status, "—")} />,
-            },
-            ...(approvalsOnly ? [{
-              key: "actions",
-              label: "Actions",
-              render: (r) => canApprove(user) ? (
-                <button title="Review Customer" onClick={() => reviewCustomer(r)}><UserCheck /></button>
-              ) : null,
-            }] : []),
-          ]}
-        />
-        <div className="pagination">
-          <button disabled={page <= 1} onClick={() => load(page - 1)}>
-            <ChevronLeft />
-          </button>
-          <span>
-            Page {page} / {meta.pages || 1} • {meta.total || 0}
-          </span>
-          <button disabled={page >= meta.pages} onClick={() => load(page + 1)}>
-            <ChevronRight />
-          </button>
-        </div>
-      </section>
-
-      <style>{`.customerTypeTabs{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 14px}.customerTypeTabs .btn{min-width:auto}`}</style>
-      {bulkReview && bulkStage === "QUICK" && (
-        <CustomerBulkReviewModal
-          review={bulkReview}
-          busy={bulkBusy}
-          onClose={() => {
-            setBulkReview(null);
-            setBulkStage("QUICK");
-          }}
-          onChangeRow={updateBulkReviewRow}
-          onRemoveRow={removeBulkReviewRow}
-          onApplyAll={applyBulkReviewValue}
-          onContinue={continueToFullBulkReview}
-        />
-      )}
-      {bulkReview && bulkStage === "FULL" && (
-        <CustomerBulkFullReviewModal
-          review={bulkReview}
-          busy={bulkBusy}
-          grades={grades}
-          firmLocation={firmLocation}
-          onBack={() => setBulkStage("QUICK")}
-          onClose={() => {
-            setBulkReview(null);
-            setBulkStage("QUICK");
-          }}
-          onChangeRow={replaceBulkReviewRow}
-          onRemoveRow={removeBulkReviewRow}
-          onImport={commitCustomerBulk}
-        />
-      )}
-      {review && (
-        <div className="modalOverlay">
-          <section className="panel modalPanel extraWideModal">
-            <div className="formTitle">
-              <div>
-                <h3>Customer Approval</h3>
-                <span>{review.localName}</span>
-              </div>
-              <button className="iconBtn" onClick={() => setReview(null)}>
-                <X />
-              </button>
-            </div>
-            <div className="approvalCards">
-              <div>
-                <span>Customer</span>
-                <strong>{review.localName}</strong>
-              </div>
-              <div>
-                <span>Owner</span>
-                <strong>{review.ownerName || "—"}</strong>
-              </div>
-              <div>
-                <span>Payment</span>
-                <strong>{review.paymentType}</strong>
-                <small>
-                  ₹{Number(review.creditLimit || 0).toLocaleString("en-IN")}
-                </small>
-              </div>
-            </div>
-            <div className="formActions">
-              <button
-                className="btn ghost danger"
-                onClick={() => approval("REJECT")}
-              >
-                Reject
-              </button>
-              <button
-                className="btn ghost"
-                onClick={() => approval("SEND_BACK")}
-              >
-                Send Back
-              </button>
-              <button
-                className="btn primary"
-                onClick={() => approval("APPROVE")}
-              >
-                Approve
-              </button>
-            </div>
-          </section>
-        </div>
-      )}
-      {view360 && (
-        <div className="modalOverlay">
-          <section className="panel modalPanel extraWideModal">
-            <div className="formTitle">
-              <div>
-                <h3>{view360.company?.localName} — Customer 360°</h3>
-              </div>
-              <button className="iconBtn" onClick={() => setView360(null)}>
-                <X />
-              </button>
-            </div>
-            <div className="toolbar">
-              <label>
-                Financial Year{" "}
-                <input value={fy} onChange={(e) => setFy(e.target.value)} />
-              </label>
-            </div>
-            <div className="approvalCards">
-              <div>
-                <span>Sales</span>
-                <strong>
-                  ₹
-                  {Number(view360.financial?.sales || 0).toLocaleString(
-                    "en-IN",
-                  )}
-                </strong>
-              </div>
-              <div>
-                <span>Receipts</span>
-                <strong>
-                  ₹
-                  {Number(view360.financial?.receipts || 0).toLocaleString(
-                    "en-IN",
-                  )}
-                </strong>
-              </div>
-              <div>
-                <span>Outstanding</span>
-                <strong>
-                  ₹
-                  {Number(view360.financial?.outstanding || 0).toLocaleString(
-                    "en-IN",
-                  )}
-                </strong>
-              </div>
-              <div>
-                <span>Owner</span>
-                <strong>{view360.company?.ownerName || "—"}</strong>
-              </div>
-            </div>
-          </section>
-        </div>
-      )}
-    </>
-  );
+  </>;
 }
 
-function CustomerBulkReviewModal({
-  review,
-  busy,
-  onClose,
-  onChangeRow,
-  onRemoveRow,
-  onApplyAll,
-  onContinue,
-}) {
-  const [applyField, setApplyField] = useState("");
-  const [applyValue, setApplyValue] = useState("");
-  const rows = review?.rows || [];
-  const incompleteCount = rows.filter(
-    (row) => customerBulkErrors(row).length,
-  ).length;
-  const selectedField = bulkUploadFields.find((f) => f.key === applyField);
-  const apply = () => {
-    if (!applyField || applyValue === "") return;
-    onApplyAll(applyField, applyValue);
+function CustomerBulkFillAll({busy,count,onApplyAll}) {
+  const [field,setField] = useState("");
+  const [value,setValue] = useState("");
+  const [message,setMessage] = useState("");
+  const [failed,setFailed] = useState(false);
+  const [applying,setApplying] = useState(false);
+  const selected = customerFillFields.find(item => item.key === field);
+  const apply = async event => {
+    event.preventDefault();
+    if (!field || value === "" || busy || applying) return;
+    setMessage("");setFailed(false);setApplying(true);
+    try {setMessage(await onApplyAll(field,value));}
+    catch (error) {setFailed(true);setMessage(error.message);}
+    finally {setApplying(false);}
   };
-  return (
-    <div className="modalOverlay">
-      <section
-        className="panel modalPanel"
-        style={{
-          width: "96vw",
-          maxWidth: "1600px",
-          height: "90vh",
-          display: "flex",
-          flexDirection: "column",
-        }}
-      >
-        <div className="formTitle">
-          <div>
-            <h3>Step 1 of 2 — Quick Customer Preview</h3>
-            <span>
-              {review.fileName || "Uploaded file"} • {rows.length} row(s) •{" "}
-              <b style={{ color: incompleteCount ? "#b54708" : "#067647" }}>
-                {incompleteCount
-                  ? `${incompleteCount} have missing basic fields — allowed here`
-                  : "Basic fields available"}
-              </b>
-            </span>
-          </div>
-          <button className="iconBtn" onClick={onClose}>
-            <X />
-          </button>
-        </div>
-        <div className="resultBanner good" style={{ marginBottom: 10 }}>
-          <CheckCircle2 size={16} />
-          <div>
-            <strong>Nothing is saved during this preview.</strong>
-            <span>
-              Blank cells are allowed. Make quick spreadsheet-style corrections
-              here, then continue to the full expandable customer forms.
-            </span>
-          </div>
-        </div>
-        <div className="toolbar" style={{ marginBottom: 10, flexWrap: "wrap" }}>
-          <div className="toolbarActions" style={{ flexWrap: "wrap" }}>
-            <select
-              value={applyField}
-              onChange={(e) => {
-                setApplyField(e.target.value);
-                setApplyValue("");
-              }}
-            >
-              <option value="">Apply one field to all rows…</option>
-              {bulkUploadFields.map((f) => (
-                <option key={f.key} value={f.key}>
-                  {f.label}
-                </option>
-              ))}
-            </select>
-            {selectedField && (
-              <BulkReviewInput
-                field={selectedField}
-                value={applyValue}
-                onChange={setApplyValue}
-                compact
-              />
-            )}
-            <button
-              className="btn ghost"
-              disabled={!applyField || applyValue === ""}
-              onClick={apply}
-            >
-              Apply to All {rows.length}
-            </button>
-          </div>
-          <div className="tableSubText">
-            Anything left blank will simply carry forward to Step 2.
-          </div>
-        </div>
-        <div
-          className="tableWrap"
-          style={{
-            overflow: "auto",
-            flex: 1,
-            border: "1px solid var(--border, #d0d5dd)",
-            borderRadius: 10,
-          }}
-        >
-          <table
-            style={{ minWidth: Math.max(1600, bulkUploadFields.length * 150) }}
-          >
-            <thead>
-              <tr>
-                <th
-                  style={{
-                    position: "sticky",
-                    left: 0,
-                    zIndex: 4,
-                    background: "var(--panel,#fff)",
-                  }}
-                >
-                  Row
-                </th>
-                <th
-                  style={{
-                    position: "sticky",
-                    left: 58,
-                    zIndex: 4,
-                    background: "var(--panel,#fff)",
-                  }}
-                >
-                  Status
-                </th>
-                {bulkUploadFields.map((f) => (
-                  <th key={f.key}>{f.label}</th>
-                ))}
-                <th>Remove</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((row, index) => {
-                const errors = customerBulkErrors(row);
-                return (
-                  <tr
-                    key={`${row.sourceRow || index}-${index}`}
-                    style={
-                      errors.length
-                        ? { background: "rgba(181,71,8,.04)" }
-                        : undefined
-                    }
-                  >
-                    <td
-                      style={{
-                        position: "sticky",
-                        left: 0,
-                        zIndex: 2,
-                        background: "inherit",
-                        fontWeight: 700,
-                      }}
-                    >
-                      {row.sourceRow || index + 2}
-                    </td>
-                    <td
-                      style={{
-                        position: "sticky",
-                        left: 58,
-                        zIndex: 2,
-                        background: "inherit",
-                        minWidth: 190,
-                      }}
-                    >
-                      {errors.length ? (
-                        <span
-                          title={errors.join(" • ")}
-                          style={{
-                            display: "inline-flex",
-                            gap: 5,
-                            alignItems: "center",
-                            color: "#b54708",
-                          }}
-                        >
-                          <AlertTriangle size={14} />
-                          Incomplete — can continue
-                        </span>
-                      ) : (
-                        <span
-                          style={{
-                            display: "inline-flex",
-                            gap: 5,
-                            alignItems: "center",
-                            color: "#067647",
-                          }}
-                        >
-                          <CheckCircle2 size={14} />
-                          Looks good
-                        </span>
-                      )}
-                    </td>
-                    {bulkUploadFields.map((field) => (
-                      <td
-                        key={field.key}
-                        style={{
-                          minWidth: field.key.includes("address") ? 220 : 145,
-                        }}
-                      >
-                        <BulkReviewInput
-                          field={field}
-                          value={row[field.key] ?? ""}
-                          onChange={(value) =>
-                            onChangeRow(index, field.key, value)
-                          }
-                        />
-                      </td>
-                    ))}
-                    <td>
-                      <button
-                        className="iconBtn"
-                        title="Remove row from this import"
-                        onClick={() => onRemoveRow(index)}
-                      >
-                        <Trash2 size={15} />
-                      </button>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-        <div
-          className="formActions"
-          style={{ paddingTop: 12, justifyContent: "space-between" }}
-        >
-          <div className="tableSubText">
-            Step 1 never blocks because of empty cells. Step 2 contains the
-            complete Create Customer form for every row.
-          </div>
-          <div className="toolbarActions">
-            <button className="btn ghost" onClick={onClose}>
-              Cancel Import
-            </button>
-            <button
-              className="btn primary"
-              disabled={busy || !rows.length}
-              onClick={onContinue}
-            >
-              Continue to Full Customer Forms <ChevronRight size={16} />
-            </button>
-          </div>
-        </div>
-      </section>
-    </div>
-  );
-}
-
-function BulkReviewInput({ field, value, onChange, compact = false }) {
-  if (field.type === "select")
-    return (
-      <select
-        style={compact ? { minWidth: 160 } : undefined}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-      >
-        <option value=""></option>
-        {(field.options || []).map((option) => (
-          <option key={option} value={option}>
-            {String(option).replaceAll("_", " ")}
-          </option>
-        ))}
-      </select>
-    );
-  return (
-    <input
-      style={compact ? { minWidth: 180 } : undefined}
-      type={field.type === "number" ? "number" : "text"}
-      value={value}
-      onChange={(e) => onChange(e.target.value)}
-    />
-  );
-}
-
-function CustomerBulkFullReviewModal({
-  review,
-  busy,
-  grades,
-  firmLocation,
-  onBack,
-  onClose,
-  onChangeRow,
-  onRemoveRow,
-  onImport,
-}) {
-  const rows = review?.rows || [];
-  const [openRows, setOpenRows] = useState(() => ({ 0: true }));
-  const invalidCount = rows.filter(
-    (row) => customerBulkErrors(row).length,
-  ).length;
-  const toggle = (index) =>
-    setOpenRows((prev) => ({ ...prev, [index]: !prev[index] }));
-  const openAll = () =>
-    setOpenRows(Object.fromEntries(rows.map((_, i) => [i, true])));
-  const closeAll = () => setOpenRows({});
-  return (
-    <div className="modalOverlay">
-      <section
-        className="panel modalPanel"
-        style={{
-          width: "96vw",
-          maxWidth: "1500px",
-          height: "94vh",
-          display: "flex",
-          flexDirection: "column",
-          padding: 0,
-          overflow: "hidden",
-        }}
-      >
-        <div
-          className="formTitle"
-          style={{
-            padding: "16px 18px",
-            borderBottom: "1px solid var(--border,#d0d5dd)",
-          }}
-        >
-          <div>
-            <h3>Step 2 of 2 — Full Customer Form Review</h3>
-            <span>
-              {review.fileName || "Uploaded file"} • {rows.length} customer(s) •
-              expand each customer and review the same details used in Create
-              Customer
-            </span>
-          </div>
-          <button className="iconBtn" onClick={onClose}>
-            <X />
-          </button>
-        </div>
-        <div style={{ padding: "12px 18px 0" }}>
-          <div className="resultBanner good">
-            <CheckCircle2 size={16} />
-            <div>
-              <strong>Still nothing has been imported.</strong>
-              <span>
-                Every uploaded value is prefilled below. Complete only what you
-                want now; use the expandable forms to inspect the full customer
-                profile.
-              </span>
-            </div>
-          </div>
-        </div>
-        <div
-          className="toolbar"
-          style={{ padding: "10px 18px", flexWrap: "wrap" }}
-        >
-          <div className="toolbarActions">
-            <button className="btn ghost" onClick={openAll}>
-              Expand All
-            </button>
-            <button className="btn ghost" onClick={closeAll}>
-              Collapse All
-            </button>
-          </div>
-          <div className="tableSubText">
-            {invalidCount
-              ? `${invalidCount} customer(s) still miss the minimum identity needed for final import. Other blank fields are okay.`
-              : "All customers have minimum identity fields."}
-          </div>
-        </div>
-        <div style={{ flex: 1, overflow: "auto", padding: "0 18px 18px" }}>
-          <style>{`
-    .bulkCustomerAccordion{border:1px solid var(--border,#d0d5dd);border-radius:12px;margin-bottom:12px;overflow:hidden;background:var(--panel,#fff)}
-    .bulkCustomerAccordionHeader{width:100%;border:0;background:transparent;display:grid;grid-template-columns:36px minmax(220px,1.4fr) minmax(160px,1fr) minmax(140px,.8fr) minmax(150px,.8fr) 120px;gap:10px;align-items:center;text-align:left;padding:13px 14px;cursor:pointer}
-    .bulkCustomerAccordionHeader:hover{background:rgba(16,24,40,.025)}
-    .bulkCustomerAccordionBody{padding:14px;border-top:1px solid var(--border,#d0d5dd);background:rgba(16,24,40,.012)}
-    .bulkFullColumns{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px;align-items:start}
-    .bulkFullColumn{display:flex;flex-direction:column;gap:14px;min-width:0}
-    .bulkFullColumn>.panel{margin:0;padding:14px}
-    .bulkRowStatus{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:700}
-    @media(max-width:1100px){.bulkFullColumns{grid-template-columns:1fr}.bulkCustomerAccordionHeader{grid-template-columns:32px 1fr 120px}.bulkHideSmall{display:none}}
-   `}</style>
-          {rows.map((row, index) => {
-            const errors = customerBulkErrors(row);
-            const open = Boolean(openRows[index]);
-            return (
-              <div
-                className="bulkCustomerAccordion"
-                key={`${row.sourceRow || index}-${index}`}
-              >
-                <div style={{ display: "flex", alignItems: "stretch" }}>
-                  <button
-                    className="bulkCustomerAccordionHeader"
-                    onClick={() => toggle(index)}
-                  >
-                    <ChevronRight
-                      size={18}
-                      style={{
-                        transform: open ? "rotate(90deg)" : "none",
-                        transition: "transform .15s",
-                      }}
-                    />
-                    <div>
-                      <strong>
-                        {row.legalName ||
-                          `Customer Row ${row.sourceRow || index + 2}`}
-                      </strong>
-                      <div className="tableSubText">
-                        Uploaded row {row.sourceRow || index + 2}
-                      </div>
-                    </div>
-                    <div className="bulkHideSmall">
-                      <strong>
-                        {row.gstin ||
-                          row.pan ||
-                          row.ownerPan ||
-                          "No GST/PAN yet"}
-                      </strong>
-                      <div className="tableSubText">Identity</div>
-                    </div>
-                    <div className="bulkHideSmall">
-                      <strong>{row.pincode || "—"}</strong>
-                      <div className="tableSubText">Pincode</div>
-                    </div>
-                    <div className="bulkHideSmall">
-                      <strong>
-                        {row.ownerMobile || row.companyContactNumber || "—"}
-                      </strong>
-                      <div className="tableSubText">Contact</div>
-                    </div>
-                    <div>
-                      {errors.length ? (
-                        <span
-                          className="bulkRowStatus"
-                          style={{ color: "#b42318" }}
-                        >
-                          <AlertTriangle size={14} />
-                          Needs identity
-                        </span>
-                      ) : (
-                        <span
-                          className="bulkRowStatus"
-                          style={{ color: "#067647" }}
-                        >
-                          <CheckCircle2 size={14} />
-                          Importable
-                        </span>
-                      )}
-                    </div>
-                  </button>
-                  <button
-                    className="iconBtn"
-                    style={{ margin: "10px 10px 10px 0", alignSelf: "center" }}
-                    title="Remove customer from this import"
-                    onClick={() => onRemoveRow(index)}
-                  >
-                    <Trash2 size={16} />
-                  </button>
-                </div>
-                {open && (
-                  <div className="bulkCustomerAccordionBody">
-                    <BulkCustomerExpandedForm
-                      row={row}
-                      index={index}
-                      grades={grades}
-                      firmLocation={firmLocation}
-                      onChange={(next) => onChangeRow(index, next)}
-                    />
-                    {errors.length > 0 && (
-                      <div
-                        className="resultBanner bad"
-                        style={{ marginTop: 12 }}
-                      >
-                        <AlertTriangle size={16} />
-                        <div>
-                          <strong>
-                            Minimum identity still required for this row
-                          </strong>
-                          <span>{errors.join(" • ")}</span>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-        <div
-          className="formActions"
-          style={{
-            padding: "12px 18px",
-            borderTop: "1px solid var(--border,#d0d5dd)",
-            justifyContent: "space-between",
-            background: "var(--panel,#fff)",
-          }}
-        >
-          <button className="btn ghost" onClick={onBack}>
-            <ChevronLeft size={16} />
-            Back to Quick Preview
-          </button>
-          <div className="toolbarActions">
-            <button className="btn ghost" onClick={onClose}>
-              Cancel Import
-            </button>
-            <button
-              className="btn primary"
-              disabled={busy || !rows.length}
-              onClick={onImport}
-            >
-              {busy
-                ? "Importing..."
-                : `Final Import ${rows.length} Customer${rows.length === 1 ? "" : "s"}`}
-            </button>
-          </div>
-        </div>
-      </section>
-    </div>
-  );
-}
-
-function BulkCustomerExpandedForm({
-  row,
-  index,
-  grades = [],
-  firmLocation = {},
-  onChange,
-}) {
-  const [companyAreas, setCompanyAreas] = useState([]),
-    [ownerAreas, setOwnerAreas] = useState([]),
-    [assignment, setAssignment] = useState({
-      users: [],
-      requiresSelection: false,
-      autoUserId: "",
-    }),
-    [localMsg, setLocalMsg] = useState("");
-  const patch = (changes) => onChange({ ...row, ...changes });
-  const change = (key, value) => patch({ [key]: value });
-  const bankDetails =
-    Array.isArray(row.bankDetails) && row.bankDetails.length
-      ? row.bankDetails
-      : [emptyBank()];
-  const updateBanks = (banks) => patch({ bankDetails: banks });
-  const updateBank = (i, key, value) =>
-    updateBanks(
-      bankDetails.map((b, n) => (n === i ? { ...b, [key]: value } : b)),
-    );
-  const addBank = () => updateBanks([...bankDetails, emptyBank()]);
-  const removeBank = (i) =>
-    updateBanks(
-      bankDetails.length === 1
-        ? [emptyBank()]
-        : bankDetails.filter((_, n) => n !== i),
-    );
-  const lookupBank = async (i, raw) => {
-    try {
-      const code = normalizeIfsc(raw ?? bankDetails[i]?.ifsc);
-      const found = await lookupIfscMaster(code);
-      const auto = bankFieldsFromIfsc(found);
-      updateBanks(bankDetails.map((b, n) => (n === i ? { ...b, ...auto } : b)));
-      setLocalMsg(`Bank details loaded for ${code}`);
-    } catch (e) {
-      setLocalMsg(e.message);
-    }
-  };
-  const loadAssignment = async (pin) => {
-    const p = digits(pin).slice(0, 6);
-    if (p.length !== 6) {
-      setAssignment({ users: [], requiresSelection: false, autoUserId: "" });
-      return;
-    }
-    const a = await api(`/access/assignment-options?pincode=${p}`).catch(
-      () => ({ users: [], requiresSelection: false, autoUserId: "" }),
-    );
-    setAssignment(a || { users: [], requiresSelection: false, autoUserId: "" });
-    if (a?.autoUserId) patch({ salespersonId: a.autoUserId });
-  };
-  const lookupPincode = async (kind, raw) => {
-    const p = digits(raw).slice(0, 6);
-    const key = kind === "owner" ? "ownerPincode" : "pincode";
-    patch({ [key]: p });
-    if (p.length !== 6) return;
-    try {
-      const r = await api(`/access/pincode-lookup/${p}`);
-      const areas = r.alternatives?.length ? r.alternatives : [r];
-      const first = areas[0] || r;
-      if (kind === "owner") {
-        setOwnerAreas(areas);
-        patch({
-          ownerPincode: p,
-          ownerArea: first.area || "",
-          ownerCity: first.city || first.area || r.city || "",
-          ownerDistrict: first.district || r.district || "",
-          ownerState: first.state || r.state || "",
-        });
-      } else {
-        setCompanyAreas(areas);
-        const city = first.city || first.area || r.city || "";
-        patch({
-          pincode: p,
-          area: first.area || "",
-          city,
-          district: first.district || r.district || "",
-          state: first.state || r.state || "",
-          regionType:
-            firmLocation.city && city
-              ? needsTransport(city, firmLocation.city)
-                ? "OUTSIDE"
-                : "LOCAL"
-              : row.regionType || "LOCAL",
-          serviceArea: row.serviceArea || first.area || "",
-        });
-        await loadAssignment(p);
-      }
-      setLocalMsg("");
-    } catch (e) {
-      setLocalMsg(e.message);
-    }
-  };
-  const selectArea = (kind, value) => {
-    const list = kind === "owner" ? ownerAreas : companyAreas;
-    const x = list.find((a) => a.area === value);
-    if (kind === "owner")
-      patch({
-        ownerArea: value,
-        ownerCity: x?.city || value,
-        ownerDistrict: x?.district || row.ownerDistrict,
-        ownerState: x?.state || row.ownerState,
-      });
-    else {
-      const city = x?.city || value;
-      patch({
-        area: value,
-        city,
-        district: x?.district || row.district,
-        state: x?.state || row.state,
-        regionType:
-          firmLocation.city && city
-            ? needsTransport(city, firmLocation.city)
-              ? "OUTSIDE"
-              : "LOCAL"
-            : row.regionType || "LOCAL",
-        serviceArea: row.serviceArea || value,
-      });
-    }
-  };
-  const captureGeo = () =>
-    navigator.geolocation
-      ? navigator.geolocation.getCurrentPosition(
-          (p) =>
-            change("geotagging", `${p.coords.latitude},${p.coords.longitude}`),
-          (e) => setLocalMsg(e.message),
-          { enableHighAccuracy: true },
-        )
-      : setLocalMsg("Geolocation not supported");
-  const deliveryMode = !row.city
-    ? "PENDING"
-    : needsTransport(row.city, firmLocation.city)
-      ? "OUTSIDE"
-      : "LOCAL";
-  const uploadedSalespersonMissing =
-    row.salespersonId &&
-    !(assignment.users || []).some(
-      (u) => String(u._id) === String(row.salespersonId),
-    );
-  return (
-    <>
-      {localMsg && (
-        <div
-          className={`resultBanner ${localMsg.toLowerCase().includes("loaded") ? "good" : "bad"}`}
-          style={{ marginBottom: 10 }}
-        >
-          {localMsg}
-        </div>
-      )}
-      <div className="bulkFullColumns">
-        <div className="bulkFullColumn">
-          <section className="panel">
-            <div className="sectionLabel">Company Information</div>
-            <div className="formGrid">
-              <label>
-                GSTIN
-                <input
-                  value={row.gstin || ""}
-                  onChange={(e) =>
-                    change("gstin", e.target.value.toUpperCase())
-                  }
-                  maxLength={15}
-                />
-              </label>
-              <label>
-                Company / Customer Name
-                <input
-                  value={row.legalName || ""}
-                  onChange={(e) => change("legalName", e.target.value)}
-                />
-              </label>
-              <label>
-                Trade Name
-                <input
-                  value={row.tradeName || ""}
-                  onChange={(e) => change("tradeName", e.target.value)}
-                />
-              </label>
-              <label>
-                Party Type
-                <select
-                  value={row.partyType || "DEBITOR"}
-                  onChange={(e) => change("partyType", e.target.value)}
-                >
-                  <option>DEBITOR</option>
-                  <option>CREDITOR</option>
-                  <option>ECOMMERCE</option>
-                </select>
-              </label>
-              <label>
-                Registration Type
-                <select
-                  value={row.registrationType || "UNKNOWN"}
-                  onChange={(e) => change("registrationType", e.target.value)}
-                >
-                  <option>UNKNOWN</option>
-                  <option>REGULAR</option>
-                  <option>COMPOSITION</option>
-                  <option>UNREGISTERED</option>
-                </select>
-              </label>
-              <label>
-                Company PAN
-                <input
-                  value={row.pan || ""}
-                  onChange={(e) => change("pan", e.target.value.toUpperCase())}
-                />
-              </label>
-              <label>
-                Email
-                <input
-                  value={row.email || ""}
-                  onChange={(e) => change("email", e.target.value)}
-                />
-              </label>
-              <label>
-                Deals in Products
-                <input
-                  value={row.dealsInProducts || ""}
-                  onChange={(e) => change("dealsInProducts", e.target.value)}
-                />
-              </label>
-              <label>
-                Annual Turnover
-                <input
-                  type="number"
-                  value={row.annualTurnover ?? ""}
-                  onChange={(e) => change("annualTurnover", e.target.value)}
-                />
-              </label>
-              <label>
-                Contact Number
-                <input
-                  value={row.companyContactNumber || ""}
-                  onChange={(e) =>
-                    change("companyContactNumber", e.target.value)
-                  }
-                />
-              </label>
-              <label>
-                Shop Size
-                <input
-                  value={row.shopSize || ""}
-                  onChange={(e) => change("shopSize", e.target.value)}
-                />
-              </label>
-              <label>
-                Delivery Mode
-                <input
-                  readOnly
-                  value={
-                    deliveryMode === "PENDING"
-                      ? "Enter Pincode / City"
-                      : deliveryMode === "LOCAL"
-                        ? `LOCAL — ${firmLocation.city || "Firm City"}`
-                        : `TRANSPORT — ${firmLocation.city || "Firm City"} → ${row.city}`
-                  }
-                />
-              </label>
-              <label>
-                Pincode
-                <input
-                  value={row.pincode || ""}
-                  onChange={(e) => lookupPincode("company", e.target.value)}
-                  maxLength={6}
-                />
-              </label>
-              <label>
-                Area / Post Office
-                {companyAreas.length > 1 ? (
-                  <select
-                    value={row.area || ""}
-                    onChange={(e) => selectArea("company", e.target.value)}
-                  >
-                    <option value="">Select Area</option>
-                    {companyAreas.map((a, i) => (
-                      <option key={`${a.area}-${i}`} value={a.area}>
-                        {a.area}
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  <input
-                    value={row.area || ""}
-                    onChange={(e) => change("area", e.target.value)}
-                  />
-                )}
-              </label>
-              <label>
-                City
-                <input
-                  value={row.city || ""}
-                  onChange={(e) => change("city", e.target.value)}
-                />
-              </label>
-              <label>
-                District
-                <input
-                  value={row.district || ""}
-                  onChange={(e) => change("district", e.target.value)}
-                />
-              </label>
-              <label>
-                State
-                <input
-                  value={row.state || ""}
-                  onChange={(e) => change("state", e.target.value)}
-                />
-              </label>
-              <label className="span2">
-                Address 1
-                <textarea
-                  value={row.address || ""}
-                  onChange={(e) => change("address", e.target.value)}
-                />
-              </label>
-              <label className="span2">
-                Address 2
-                <textarea
-                  value={row.address2 || ""}
-                  onChange={(e) => change("address2", e.target.value)}
-                />
-              </label>
-            </div>
-          </section>
-          <section className="panel">
-            <div className="sectionLabel">Assignment</div>
-            <div className="formGrid">
-              <label>
-                Assigned Sales Person
-                <select
-                  value={row.salespersonId || ""}
-                  onChange={(e) => change("salespersonId", e.target.value)}
-                >
-                  <option value="">Select Sales Person</option>
-                  {uploadedSalespersonMissing && (
-                    <option value={row.salespersonId}>
-                      {row.salespersonId} — Uploaded value
-                    </option>
-                  )}
-                  {(assignment.users || []).map((u) => (
-                    <option key={u._id} value={u._id}>
-                      {u.name} — {u.departmentName || "Sales"}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                Assignment Pincode
-                <input value={row.pincode || ""} readOnly />
-              </label>
-            </div>
-            {row.pincode && !(assignment.users || []).length && (
-              <div className="tableSubText" style={{ marginTop: 8 }}>
-                No assigned Sales Person was found yet. This does not block Step
-                2 review.
-              </div>
-            )}
-          </section>
-          <section className="panel">
-            <div className="sectionLabel">Bank Accounts — IFSC First</div>
-            {bankDetails.map((b, i) => (
-              <div key={i} className="subCard" style={{ marginBottom: 12 }}>
-                <div className="formGrid">
-                  <label>
-                    IFSC Code
-                    <div className="bankIfscRow">
-                      <input
-                        value={b.ifsc || ""}
-                        maxLength={11}
-                        onChange={(e) =>
-                          updateBank(
-                            i,
-                            "ifsc",
-                            normalizeIfsc(e.target.value).slice(0, 11),
-                          )
-                        }
-                      />
-                      <button
-                        type="button"
-                        className="gstLookupButton iconOnlyLookup"
-                        onClick={() => lookupBank(i, b.ifsc)}
-                        title="Find IFSC in MASTER"
-                      >
-                        <Search size={14} />
-                      </button>
-                    </div>
-                  </label>
-                  <label>
-                    Bank Name
-                    <input
-                      value={b.bankName || ""}
-                      onChange={(e) =>
-                        updateBank(i, "bankName", e.target.value)
-                      }
-                    />
-                  </label>
-                  <label>
-                    Branch / Area
-                    <input
-                      value={b.branchName || b.branchArea || ""}
-                      onChange={(e) =>
-                        updateBank(i, "branchName", e.target.value)
-                      }
-                    />
-                  </label>
-                  <label className="span2">
-                    Bank Address
-                    <textarea
-                      value={b.bankAddress || ""}
-                      onChange={(e) =>
-                        updateBank(i, "bankAddress", e.target.value)
-                      }
-                    />
-                  </label>
-                  <label>
-                    City
-                    <input
-                      value={b.bankCity || b.city || ""}
-                      onChange={(e) =>
-                        updateBank(i, "bankCity", e.target.value)
-                      }
-                    />
-                  </label>
-                  <label>
-                    State
-                    <input
-                      value={b.bankState || b.state || ""}
-                      onChange={(e) =>
-                        updateBank(i, "bankState", e.target.value)
-                      }
-                    />
-                  </label>
-                  <label>
-                    Contact No.
-                    <input
-                      value={b.bankContactNo || b.contactNo || ""}
-                      onChange={(e) =>
-                        updateBank(i, "bankContactNo", e.target.value)
-                      }
-                    />
-                  </label>
-                  <label>
-                    Account Number
-                    <input
-                      value={b.accountNumber || ""}
-                      onChange={(e) =>
-                        updateBank(i, "accountNumber", e.target.value)
-                      }
-                    />
-                  </label>
-                  <label>
-                    Account Name
-                    <input
-                      value={b.accountName || ""}
-                      onChange={(e) =>
-                        updateBank(i, "accountName", e.target.value)
-                      }
-                    />
-                  </label>
-                  <div className="formActions">
-                    <button
-                      type="button"
-                      className="btn ghost danger"
-                      onClick={() => removeBank(i)}
-                    >
-                      <Trash2 size={14} />
-                      Remove
-                    </button>
-                  </div>
-                </div>
-              </div>
-            ))}
-            <button type="button" className="btn ghost" onClick={addBank}>
-              <Plus size={15} />
-              Add Bank Account
-            </button>
-          </section>
-        </div>
-        <div className="bulkFullColumn">
-          <section className="panel">
-            <div className="sectionLabel">Personal Information</div>
-            <div className="formGrid">
-              <label>
-                First Name
-                <input
-                  value={row.firstName || ""}
-                  onChange={(e) => change("firstName", e.target.value)}
-                />
-              </label>
-              <label>
-                Last Name
-                <input
-                  value={row.lastName || ""}
-                  onChange={(e) => change("lastName", e.target.value)}
-                />
-              </label>
-              <label>
-                Owner Name
-                <input
-                  value={row.ownerName || ""}
-                  onChange={(e) => change("ownerName", e.target.value)}
-                />
-              </label>
-              <label>
-                Owner Mobile
-                <input
-                  value={row.ownerMobile || ""}
-                  onChange={(e) => change("ownerMobile", e.target.value)}
-                />
-              </label>
-              <label>
-                Aadhaar
-                <input
-                  value={row.ownerAadhaar || ""}
-                  onChange={(e) =>
-                    change("ownerAadhaar", digits(e.target.value).slice(0, 12))
-                  }
-                />
-              </label>
-              <label>
-                Owner PAN
-                <input
-                  value={row.ownerPan || ""}
-                  onChange={(e) =>
-                    change("ownerPan", e.target.value.toUpperCase())
-                  }
-                />
-              </label>
-              <label>
-                Passport Number
-                <input
-                  value={row.passportNumber || ""}
-                  onChange={(e) => change("passportNumber", e.target.value)}
-                />
-              </label>
-              <label>
-                Owner Pincode
-                <input
-                  value={row.ownerPincode || ""}
-                  onChange={(e) => lookupPincode("owner", e.target.value)}
-                  maxLength={6}
-                />
-              </label>
-              <label>
-                Owner Area
-                {ownerAreas.length > 1 ? (
-                  <select
-                    value={row.ownerArea || ""}
-                    onChange={(e) => selectArea("owner", e.target.value)}
-                  >
-                    <option value="">Select Area</option>
-                    {ownerAreas.map((a, i) => (
-                      <option key={`${a.area}-${i}`} value={a.area}>
-                        {a.area}
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  <input
-                    value={row.ownerArea || ""}
-                    onChange={(e) => change("ownerArea", e.target.value)}
-                  />
-                )}
-              </label>
-              <label>
-                Owner City
-                <input
-                  value={row.ownerCity || ""}
-                  onChange={(e) => change("ownerCity", e.target.value)}
-                />
-              </label>
-              <label>
-                Owner District
-                <input
-                  value={row.ownerDistrict || ""}
-                  onChange={(e) => change("ownerDistrict", e.target.value)}
-                />
-              </label>
-              <label>
-                Owner State
-                <input
-                  value={row.ownerState || ""}
-                  onChange={(e) => change("ownerState", e.target.value)}
-                />
-              </label>
-              <label className="span2">
-                Owner Address
-                <textarea
-                  value={row.ownerAddress || ""}
-                  onChange={(e) => change("ownerAddress", e.target.value)}
-                />
-              </label>
-            </div>
-          </section>
-          <section className="panel">
-            <div className="sectionLabel">Commercial & Other Information</div>
-            <div className="formGrid">
-              <label>
-                Payment Type
-                <select
-                  value={row.paymentType || "CASH"}
-                  onChange={(e) => change("paymentType", e.target.value)}
-                >
-                  <option>CASH</option>
-                  <option>CREDIT</option>
-                </select>
-              </label>
-              <label>
-                Due Date
-                <input
-                  value={row.dueDate || ""}
-                  onChange={(e) => change("dueDate", e.target.value)}
-                />
-              </label>
-              <label>
-                Credit Period (Days)
-                <input
-                  type="number"
-                  value={row.creditDays ?? ""}
-                  onChange={(e) => change("creditDays", e.target.value)}
-                />
-              </label>
-              <label>
-                Credit Limit
-                <input
-                  type="number"
-                  value={row.creditLimit ?? ""}
-                  onChange={(e) => change("creditLimit", e.target.value)}
-                />
-              </label>
-              <label>
-                Grace Days
-                <input
-                  type="number"
-                  value={row.graceDays ?? ""}
-                  onChange={(e) => change("graceDays", e.target.value)}
-                />
-              </label>
-              <label>
-                Region Type
-                <select
-                  value={row.regionType || "LOCAL"}
-                  onChange={(e) => change("regionType", e.target.value)}
-                >
-                  <option>LOCAL</option>
-                  <option>OUTSIDE</option>
-                </select>
-              </label>
-              <label>
-                Assigned Transport
-                <input
-                  value={row.assignedTransport || ""}
-                  onChange={(e) => change("assignedTransport", e.target.value)}
-                />
-              </label>
-              <label>
-                Transport Global ID
-                <input
-                  value={row.assignedTransportGlobalId || ""}
-                  onChange={(e) =>
-                    change("assignedTransportGlobalId", e.target.value)
-                  }
-                />
-              </label>
-              <label>
-                Booking Station ID
-                <input
-                  value={row.assignedTransportBookingStationId || ""}
-                  onChange={(e) =>
-                    change("assignedTransportBookingStationId", e.target.value)
-                  }
-                />
-              </label>
-              <label>
-                Delivery Station ID
-                <input
-                  value={row.assignedTransportDeliveryStationId || ""}
-                  onChange={(e) =>
-                    change("assignedTransportDeliveryStationId", e.target.value)
-                  }
-                />
-              </label>
-              <label>
-                Service Area
-                <input
-                  value={row.serviceArea || ""}
-                  onChange={(e) => change("serviceArea", e.target.value)}
-                />
-              </label>
-              <label>
-                Customer Grade
-                <select
-                  value={row.gradeCode || ""}
-                  onChange={(e) => {
-                    const g = grades.find((x) => x.code === e.target.value);
-                    patch({
-                      gradeCode: e.target.value,
-                      gradeDiscountPct: Number(g?.discountPct || 0),
-                    });
-                  }}
-                >
-                  <option value="">No Grade</option>
-                  {grades.map((g) => (
-                    <option key={g._id} value={g.code}>
-                      {g.code} — {g.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                Grade Discount %
-                <input
-                  type="number"
-                  value={row.gradeDiscountPct ?? ""}
-                  onChange={(e) => change("gradeDiscountPct", e.target.value)}
-                />
-              </label>
-              <label>
-                Price List
-                <input
-                  value={row.priceList || "STANDARD"}
-                  onChange={(e) => change("priceList", e.target.value)}
-                />
-              </label>
-              <label>
-                Category
-                <input
-                  value={row.category || ""}
-                  onChange={(e) => change("category", e.target.value)}
-                />
-              </label>
-              <label className="geoIconField">
-                Geotagging
-                <div className="gstInputRow">
-                  <input
-                    value={row.geotagging || ""}
-                    onChange={(e) => change("geotagging", e.target.value)}
-                    placeholder="Latitude, Longitude"
-                  />
-                  <button
-                    type="button"
-                    className="gstLookupButton iconOnlyAction"
-                    onClick={captureGeo}
-                    title="Capture geotag"
-                  >
-                    <MapPin size={16} />
-                  </button>
-                </div>
-              </label>
-              <label>
-                Customer Password
-                <input
-                  type="password"
-                  value={row.password || ""}
-                  onChange={(e) => change("password", e.target.value)}
-                />
-              </label>
-              <label>
-                Portal Login
-                <select
-                  value={row.portalLoginEnabled ? "YES" : "NO"}
-                  onChange={(e) =>
-                    change("portalLoginEnabled", e.target.value === "YES")
-                  }
-                >
-                  <option value="NO">NO</option>
-                  <option value="YES">YES</option>
-                </select>
-              </label>
-              <label className="span2">
-                Remarks
-                <textarea
-                  value={row.remarks || ""}
-                  onChange={(e) => change("remarks", e.target.value)}
-                />
-              </label>
-            </div>
-          </section>
-          <section className="panel">
-            <div className="sectionLabel">Opening Balance / Accounting</div>
-            <div className="formGrid">
-              <label>
-                Account Head
-                <input
-                  disabled
-                  value={
-                    (row.partyType || "DEBITOR") === "CREDITOR"
-                      ? "Sundry Creditors"
-                      : "Sundry Debtors"
-                  }
-                />
-              </label>
-              <label>
-                Opening Balance
-                <input
-                  type="number"
-                  value={row.openingBalance ?? ""}
-                  onChange={(e) => change("openingBalance", e.target.value)}
-                />
-              </label>
-              <label>
-                Balance Type
-                <select
-                  value={row.openingBalanceType || "DR"}
-                  onChange={(e) => change("openingBalanceType", e.target.value)}
-                >
-                  <option>DR</option>
-                  <option>CR</option>
-                </select>
-              </label>
-              <label>
-                Opening Financial Year
-                <input
-                  value={row.financialYear || ""}
-                  onChange={(e) => change("financialYear", e.target.value)}
-                />
-              </label>
-            </div>
-          </section>
-        </div>
-      </div>
-      <BulkOriginalUploadedRow source={row._sourceData} />
-    </>
-  );
-}
-
-function BulkOriginalUploadedRow({ source }) {
-  const entries = Object.entries(source || {});
-  if (!entries.length) return null;
-  const printable = (value) => {
-    if (value === null || value === undefined) return "";
-    if (typeof value === "object") {
-      try {
-        return JSON.stringify(value);
-      } catch {
-        return String(value);
-      }
-    }
-    return String(value);
-  };
-  return (
-    <details
-      style={{
-        marginTop: 14,
-        border: "1px solid var(--border,#d0d5dd)",
-        borderRadius: 10,
-        background: "var(--panel,#fff)",
-      }}
-    >
-      <summary
-        style={{ cursor: "pointer", padding: "12px 14px", fontWeight: 700 }}
-      >
-        Original Uploaded Row — {entries.length} source column(s)
-      </summary>
-      <div
-        style={{
-          padding: "0 14px 14px",
-          display: "grid",
-          gridTemplateColumns: "repeat(auto-fit,minmax(240px,1fr))",
-          gap: 10,
-        }}
-      >
-        {entries.map(([key, value]) => (
-          <label key={key} style={{ minWidth: 0 }}>
-            <span style={{ fontSize: 12, fontWeight: 700 }}>{key}</span>
-            <textarea
-              readOnly
-              value={printable(value)}
-              style={{ minHeight: 58, resize: "vertical" }}
-            />
-          </label>
-        ))}
-      </div>
-    </details>
-  );
+  return <div style={{marginBottom:12}}>
+    <form className="toolbar" onSubmit={apply} style={{display:"flex",alignItems:"flex-end",gap:10,flexWrap:"wrap"}}>
+      <label style={{display:"grid",gap:5,minWidth:220}}>Fill one field for all customers
+        <select aria-label="Customer field to fill for all" disabled={busy || applying} value={field} onChange={event => {setField(event.target.value);setValue("");setMessage("");}}>
+          <option value="">Select a Create Customer field</option>
+          {customerFillFields.map(item => <option key={item.key} value={item.key}>{item.label}</option>)}
+        </select>
+      </label>
+      <label style={{display:"grid",gap:5,flex:"1 1 240px"}}>Value
+        <input aria-label="Value for all customers" type={selected?.type === "password" ? "password" : "text"} value={value} disabled={!field || busy || applying} onChange={event => setValue(event.target.value)} placeholder={selected?.options ? selected.options.join(" / ") : selected ? `Enter ${selected.label}` : "Select a field first"}/>
+      </label>
+      <button type="submit" className="btn primary" disabled={!field || value === "" || busy || applying}>{applying ? "Applying..." : "Enter"}</button>
+      <span className="tableSubText">Applies to all {count} customers in this upload.</span>
+    </form>
+    {message && <div className={`resultBanner ${failed ? "bad" : "good"}`} role={failed ? "alert" : "status"}>{message}</div>}
+  </div>;
 }

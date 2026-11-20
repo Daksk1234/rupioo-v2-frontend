@@ -66,7 +66,7 @@ export default function SuperadminProfilePage() {
       const detection=result.financialYearDiscovery||{};
       const savedYears=Array.isArray(company.financialYears)?company.financialYears:[];
       const allYears=[...new Set([...savedYears,...(detection.discovered||[])])].filter(Boolean).sort();
-      const firstExisting=detection.firstDataFinancialYear||allYears[0]||company.financialYear||'';
+      const firstExisting=company.firstFinancialYear||allYears[0]||company.financialYear||'';
       const user = result.user || {};
       setForm({
         gstin: company.gstin || user.tenantKey || "",
@@ -89,7 +89,8 @@ export default function SuperadminProfilePage() {
         gstConstitution: company.gstVerification?.constitution || "",
         financialYear: company.financialYear || "",
         financialYears: allYears,
-        firstCashFinancialYear: firstExisting || company.firstCashFinancialYear || '', 
+        firstFinancialYear: firstExisting,
+        firstCashFinancialYear: allYears[0] || company.firstCashFinancialYear || firstExisting || '',
         firstCashOpeningBalance: company.firstCashOpeningBalance ?? 0,
         salesInvoicePrefix: company.salesInvoicePrefix || "",
         salesInvoiceSuffix: company.salesInvoiceSuffix || "",
@@ -98,6 +99,7 @@ export default function SuperadminProfilePage() {
         signatureFileId: company.signatureFileId || "",
         invoiceTerms: company.invoiceTerms || "GOODS ONCE SOLD CANNOT BE TAKEN BACK, TRANSPORTATION RISK AT BUYER SIDE",
         gpayNumber: company.gpayNumber || "",
+        chequeBounceCharge: Number(company.chequeBounceCharge || 0),
         stockOverdueDays: Number(company.stockOverdueDays || 60),
         deadStockDays: Number(company.deadStockDays || 180),
       });
@@ -210,11 +212,22 @@ export default function SuperadminProfilePage() {
   const saveProfile = async () => {
     setMessage("");
     setError("");
+    const years = (form.financialYears || []).map(y => String(y || '').trim());
+    if (!years.length || years.some(y => !/^(\d{4})-(\d{2})$/.test(y) || Number(y.slice(-2)) !== (Number(y.slice(0,4)) + 1) % 100)) {
+      setError("Enter valid financial years in YYYY-YY format before saving.");
+      return;
+    }
+    if (!years.includes(form.financialYear) || !years.includes(form.firstFinancialYear)) {
+      setError("Choose Default FY and First FY from the enabled financial years.");
+      return;
+    }
+    const removedYears = (company.financialYears || []).filter(y => !years.includes(y));
+    if (removedYears.length && !window.confirm(`Remove ${removedYears.join(', ')} from this company? Only EMPTY financial-year databases can be deleted. Years with business records will be rejected, and eligible empty FY databases will be removed from MongoDB.`)) return;
     try {
       const saved = await saveWithGstTenantDecision({
         path: "/profile",
         method: "PUT",
-        payload: form,
+        payload: {...form, financialYears: years},
         askDecision: askGstTenantMigration,
         currentGstin: company.gstin || user.tenantKey || "",
         currentTenantKey: company.tenantKey || user.tenantKey || "",
@@ -222,6 +235,12 @@ export default function SuperadminProfilePage() {
       if (saved.cancelled) return;
       const result = saved.data;
       setData(result);
+      setForm(current => ({ ...current,
+        financialYears: result.company?.financialYears || years,
+        firstFinancialYear: result.company?.firstFinancialYear || current.firstFinancialYear,
+        firstCashFinancialYear: result.company?.firstCashFinancialYear || current.firstCashFinancialYear,
+        financialYear: result.company?.financialYear || current.financialYear,
+      }));
       updateSessionUser({
         ...result.user,
         tenantKey: result.newTenantKey || result.user?.tenantKey || result.company?.tenantKey,
@@ -378,14 +397,25 @@ export default function SuperadminProfilePage() {
 
   const updateYear = (index, value) => {
     const years = [...(form.financialYears || [])];
+    const previous = years[index];
     years[index] = value;
-    setForm({ ...form, financialYears: years });
+    setForm({ ...form, financialYears: years,
+      financialYear: form.financialYear === previous ? value : form.financialYear,
+      firstFinancialYear: form.firstFinancialYear === previous ? value : form.firstFinancialYear,
+      firstCashFinancialYear: form.firstCashFinancialYear === previous && !Number(form.firstCashOpeningBalance || 0) ? value : form.firstCashFinancialYear,
+    });
   };
 
   const addYear = () => setForm({ ...form, financialYears: [...(form.financialYears || []), ""] });
   const removeYear = (index) => {
     const years = (form.financialYears || []).filter((_, i) => i !== index);
-    setForm({ ...form, financialYears: years, financialYear: years.includes(form.financialYear) ? form.financialYear : years[0] || "" });
+    const first = years.includes(form.firstFinancialYear) ? form.firstFinancialYear : years[0] || "";
+    setForm({ ...form, financialYears: years,
+      financialYear: years.includes(form.financialYear) ? form.financialYear : years[0] || "",
+      firstFinancialYear: first,
+      firstCashFinancialYear: years.includes(form.firstCashFinancialYear) ? form.firstCashFinancialYear :
+        Number(form.firstCashOpeningBalance || 0) === 0 ? first : form.firstCashFinancialYear,
+    });
   };
 
   if (loading) return <section className="panel profileLoading">Loading Superadmin profile…</section>;
@@ -512,8 +542,10 @@ export default function SuperadminProfilePage() {
 
         <section className="panel profileCard profileWide">
           <div className="profileInfoList profileInvoiceSeries">
-            <div><span>First Financial Year — Cash</span><strong>{company.firstCashFinancialYear||[...(company.financialYears||[])].sort()[0]||"—"}</strong></div>
+            <div><span>First FY (Company)</span><strong>{company.firstFinancialYear||[...(company.financialYears||[])].sort()[0]||"—"}</strong></div>
+            <div><span>Cash Opening FY</span><strong>{company.firstCashFinancialYear||"—"}</strong></div>
             <div><span>Cash Opening Balance</span><strong>₹{Number(company.firstCashOpeningBalance||0).toLocaleString("en-IN",{minimumFractionDigits:2})}</strong></div>
+            <div><span>Cheque Bounce Charge</span><strong>₹{Number(company.chequeBounceCharge||0).toLocaleString("en-IN",{minimumFractionDigits:2,maximumFractionDigits:2})}</strong></div>
           </div>
         </section>
 
@@ -631,6 +663,7 @@ export default function SuperadminProfilePage() {
               <label>Sales Invoice Starting Number<input type="number" min="1" value={form.salesInvoiceStartingNumber || 1} onChange={e => setForm({...form,salesInvoiceStartingNumber:Number(e.target.value)})}/></label>
               <label>Sales Invoice Suffix<input value={form.salesInvoiceSuffix || ""} onChange={e => setForm({...form,salesInvoiceSuffix:e.target.value})} placeholder="e.g. 26-27"/></label>
               <label>GPay / PhonePe No.<input value={form.gpayNumber || ""} onChange={e => setForm({...form,gpayNumber:e.target.value})} placeholder="Payment mobile number"/></label>
+              <label>Cheque Bounce Charge (₹)<input type="number" min="0" max="100000" step="0.01" value={form.chequeBounceCharge ?? 0} onChange={e => setForm({...form,chequeBounceCharge:e.target.value})}/><small>Charged to the customer only after the bank confirms that a cheque is bounced and Accounts posts the bounce entry.</small></label>
               <label>Overdue Days<input type="number" min="1" max="3650" value={form.stockOverdueDays || 60} onChange={e => setForm({...form,stockOverdueDays:Number(e.target.value)})}/><small>Products with no purchase or sale for this many days appear in OVERDUE.</small></label>
               <label>Dead Stock Days<input type="number" min="1" max="3650" value={form.deadStockDays || 180} onChange={e => setForm({...form,deadStockDays:Number(e.target.value)})}/><small>Products with no purchase or sale for this many days appear in DEAD STOCK.</small></label>
               <label>Company Logo<div className="lookupSelectRow"><input value={form.logoFileId || ""} readOnly placeholder="Not uploaded"/><label className="btn ghost" style={{cursor:"pointer"}}><UploadCloud size={14}/>Upload<input type="file" accept="image/*" hidden onChange={e=>uploadInvoiceAsset(e.target.files?.[0],"logoFileId")}/></label></div></label>
@@ -639,21 +672,23 @@ export default function SuperadminProfilePage() {
               <label className="wideField">Invoice Terms & Conditions<textarea value={form.invoiceTerms || ""} onChange={e => setForm({...form,invoiceTerms:e.target.value})}/></label>
             </div>
             <div className="formGrid compactGrid">
-              <label>First Financial Year for Cash Opening
+              <label>Cash Opening Financial Year
                 <select value={form.firstCashFinancialYear||""} onChange={e=>setForm({...form,firstCashFinancialYear:e.target.value})}>
                   {[...new Set([...(form.financialYears||[]),form.firstCashFinancialYear].filter(Boolean))].sort().map(y=><option key={y} value={y}>{y}</option>)}
                 </select>
-                <small>Existing database years are detected automatically. Enter opening cash for the earliest year with data; later years carry forward.</small>
+                <small>Set opening cash in the earliest company financial year, including discovered historical records. Later years carry forward the previous closing cash.</small>
               </label>
-              <label>First-Year Cash Opening Balance (₹)<input type="number" min="0" step="0.01" value={form.firstCashOpeningBalance??0} onChange={e=>setForm({...form,firstCashOpeningBalance:e.target.value})}/></label>
+              <label>First-Year Cash Opening Balance (₹)<input type="number" step="0.01" value={form.firstCashOpeningBalance??0} onChange={e=>setForm({...form,firstCashOpeningBalance:e.target.value})}/></label>
             </div>
-            {data?.financialYearDiscovery?.firstDataFinancialYear && company.firstCashFinancialYear &&
-              data.financialYearDiscovery.firstDataFinancialYear < company.firstCashFinancialYear &&
-              <div className="resultBanner bad">Older financial data was detected in {data.financialYearDiscovery.firstDataFinancialYear}. Set the Cash opening for this year; review the amount before saving. Bank, user/ledger and product openings remain editable in their respective master pages.</div>}
             <div className="profileFyEditor">
               <div className="sectionHeader"><h3>Financial Years</h3><button className="btn ghost" onClick={addYear}>Add Year</button></div>
-              <small>Financial years already containing transactions or opening balances are included automatically and cannot be removed from company history.</small>
-              {(form.financialYears || []).map((year,index)=><div className="profileFyRow" key={`${index}-${year}`}><input value={year} placeholder="2026-27" onChange={e=>updateYear(index,e.target.value)}/><label><input type="radio" name="default-fy" checked={form.financialYear===year} onChange={()=>setForm({...form,financialYear:year})}/> Default</label><button onClick={()=>removeYear(index)}><X size={14}/></button></div>)}
+              <small>Tick First FY to make it the company's starting financial year. Only one First FY is allowed. An FY with recorded transactions or opening balances cannot be removed; an empty FY's MongoDB database is deleted after saving.</small>
+              {(form.financialYears || []).map((year,index)=><div className="profileFyRow" key={`${index}-${year}`}>
+                <input value={year} placeholder="2026-27" onChange={e=>updateYear(index,e.target.value)}/>
+                <label><input type="radio" name="default-fy" checked={form.financialYear===year} onChange={()=>setForm({...form,financialYear:year})}/> Default</label>
+                <label><input type="checkbox" checked={form.firstFinancialYear===year} onChange={e=>setForm({...form,firstFinancialYear:e.target.checked?year:""})}/> First FY</label>
+                <button type="button" aria-label={`Remove ${year}`} onClick={()=>removeYear(index)}><X size={14}/></button>
+              </div>)}
             </div>
             <div className="formActions"><button className="btn ghost" onClick={() => setEditing(false)}>Cancel</button><button className="btn primary" onClick={saveProfile}><Save size={15}/>Save Changes</button></div>
           </section>

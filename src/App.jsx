@@ -8,6 +8,7 @@ import VendorPortalPage from "./pages/VendorPortalPage.jsx";
 import AppShell from "./components/AppShell.jsx";
 import ModulePage from "./pages/ModulePage.jsx";
 import TransactionEntryPage from "./pages/TransactionEntryDialog.jsx";
+import CashbookBulkPage from "./pages/CashbookBulkPage.jsx";
 import ContraEntryPage from "./pages/ContraEntryPage.jsx";
 import VoucherEditPage from "./pages/VoucherEditPage.jsx";
 import BankTransactionPage from "./pages/BankTransactionPage.jsx";
@@ -81,7 +82,7 @@ function TransactionSubpageProtected({channel,mode}) {
   if(user?.role==="MASTER")return <Navigate to="/master/dashboard" replace/>;
   const rights=user?.pageAccess?.[parent];
   if(!canViewPage(user,parent)||rights?.create===false)return <Navigate to="/no-access" replace/>;
-  return <AppShell appKey="dms"><TransactionEntryPage channel={channel} initialTab={mode}/></AppShell>;
+  return <AppShell appKey="dms">{channel==='cash'&&mode==='bulk'?<CashbookBulkPage/>:<TransactionEntryPage channel={channel} initialTab={mode}/>}</AppShell>;
 }
 function VoucherEditProtected(){
   const {kind} = useParams();

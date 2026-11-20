@@ -21,3 +21,11 @@
 @media(max-width:900px){.financeUnifiedStrip{grid-template-columns:1fr 1fr}.statementReviewSummary{grid-template-columns:repeat(3,1fr)}.financeReviewModal{width:99vw!important;max-width:99vw!important}.partyReviewBox input{width:260px}.financeUnifiedToolbar>*{max-width:100%!important}}
 @media(max-width:600px){.financeUnifiedStrip{grid-template-columns:1fr 1fr}.financeUnifiedStrip>div:first-child{grid-column:1/-1}.statementReviewSummary{grid-template-columns:1fr 1fr}.statementUploadHero{align-items:flex-start;flex-wrap:wrap}.statementUploadHero .btn{width:100%}.financeUnifiedToolbar select,.financeUnifiedToolbar .searchBox,.financeUnifiedToolbar .btn{width:100%;flex:1 1 100%}.statementReviewToolbar{align-items:stretch;flex-direction:column}.statementReviewToolbar select{width:100%}.financeReviewModal{padding:10px!important}}
 .editableStatementTable input,.editableStatementTable select,.editableStatementTable textarea{font:inherit;color:inherit;background:var(--surface);border:1px solid var(--border);border-radius:7px;padding:5px 7px;outline:none}.editableStatementTable input:focus,.editableStatementTable select:focus,.editableStatementTable textarea:focus{border-color:var(--accent)}.reviewDateInput{width:132px}.reviewTypeInput{width:104px}.reviewRemarksInput{width:390px;min-width:300px;resize:vertical;line-height:1.25}.reviewModeInput{width:88px}.reviewNumberInput{width:118px;text-align:right;font-variant-numeric:tabular-nums}.reviewNumberInput.wide{width:138px}.editableStatementTable .partyReviewBox input{height:32px}
+
+/* Compact Bank Accounts toolbar, complete account digits and centered cells. */
+.bankAccountsColumnsAnchor{display:flex;align-items:center;min-width:130px}
+.bankAccountsColumnsAnchor .v2ColumnStudioSlot{padding:0;min-height:0}
+.bankAccountTable .smartDataTable th,.bankAccountTable .smartDataTable td{text-align:center!important;vertical-align:middle}
+.bankAccountTable .bankNameCell{justify-content:center;text-align:center}
+.bankAccountTable .bankNameCell>span:nth-child(2){align-items:center;text-align:center}
+.bankFullAccountNumber{white-space:nowrap;word-break:normal;font-variant-numeric:tabular-nums}

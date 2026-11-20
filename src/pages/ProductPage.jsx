@@ -173,40 +173,6 @@ const saveCsvFile = (content, fileName) => {
   URL.revokeObjectURL(anchor.href);
 };
 
-const excelHtmlEsc = (value) => String(value ?? "")
-  .replaceAll("&", "&amp;")
-  .replaceAll("<", "&lt;")
-  .replaceAll(">", "&gt;")
-  .replaceAll('"', "&quot;");
-
-const saveExcelTableFile = (rows, fileName = "product-list.xls") => {
-  const headers = rows.length ? Object.keys(rows[0]) : [];
-  const headerHtml = headers
-    .map((header) => `<th>${excelHtmlEsc(header)}</th>`)
-    .join("");
-  const bodyHtml = rows
-    .map((row) => `<tr>${headers.map((header) => {
-      const value = row[header];
-      const isNumeric = typeof value === "number" && Number.isFinite(value);
-      return `<td${isNumeric ? ' style="mso-number-format:0.00"' : ""}>${excelHtmlEsc(value)}</td>`;
-    }).join("")}</tr>`)
-    .join("");
-
-  const html = `<!DOCTYPE html>
-<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel">
-<head><meta charset="UTF-8"><style>table{border-collapse:collapse}th,td{border:1px solid #999;padding:5px 8px;white-space:nowrap}th{font-weight:700}</style></head>
-<body><table><thead><tr>${headerHtml}</tr></thead><tbody>${bodyHtml}</tbody></table></body></html>`;
-
-  const blob = new Blob([`\uFEFF${html}`], {
-    type: "application/vnd.ms-excel;charset=utf-8",
-  });
-  const anchor = document.createElement("a");
-  anchor.href = URL.createObjectURL(blob);
-  anchor.download = fileName;
-  anchor.click();
-  URL.revokeObjectURL(anchor.href);
-};
-
 const normalizedHsn = (value) =>
   String(value || "")
     .replace(/[^0-9A-Za-z]/g, "")
@@ -432,61 +398,16 @@ export default function ProductPage() {
     setProductListDownloading(true);
     setMsg("");
     try {
-      const limit = 200;
-      const first = await api(
-        `/products?q=${encodeURIComponent(q)}&page=1&limit=${limit}`,
-      );
-      const firstItems = Array.isArray(first?.items) ? first.items : [];
-      const pages = Math.max(1, Number(first?.meta?.pages || 1));
-
-      let allItems = [...firstItems];
-      if (pages > 1) {
-        const remaining = await Promise.all(
-          Array.from({ length: pages - 1 }, (_, index) =>
-            api(
-              `/products?q=${encodeURIComponent(q)}&page=${index + 2}&limit=${limit}`,
-            ),
-          ),
-        );
-        remaining.forEach((result) => {
-          if (Array.isArray(result?.items)) allItems.push(...result.items);
-        });
-      }
-
-      const exportRows = allItems.map((row) => {
-        const basicCode = String(row.basicUnit || row.unit || "").toUpperCase();
-        const packCode = String(row.packingUnit || "").toUpperCase();
-        const basicUnit = unitNameByCode.get(basicCode) || row.basicUnit || row.unit || "";
-        const packingUnit = unitNameByCode.get(packCode) || row.packingUnit || "";
-
-        const output = {
-          "PRODUCT NAME": row.name || "",
-          SKU: row.sku || "",
-          CATEGORY: row.category || "",
-          SUBCATEGORY: row.subCategory || "",
-          "HSN / SAC": row.hsnCode || "",
-          "GST %": Number(row.gstRate || 0),
-          "BARCODE / GTIN": row.barcode || "",
-          "BASIC UNIT": basicUnit,
-          "PACKING UNIT": packingUnit,
-          "QTY IN BAG": Number(row.qtyInBag || 0),
-          "CURRENT STOCK": Number(row.currentStock ?? row.openingStock ?? 0),
-          "AVG PURCHASE": Number(row.averagePurchasePrice || 0),
-          "LANDED COST": Number(row.landedCost || 0),
-          MRP: Number(row.mrp || 0),
-          STATUS: row.status || "",
-        };
-
-        if (admin) {
-          output["PROFIT HEALTH"] = `${row.pricing?.color || "BLUE"} ${Number(
-            row.pricing?.profitPct || 0,
-          ).toFixed(1)}%`;
-        }
-        return output;
-      });
-
-      saveExcelTableFile(exportRows, "product-list.xls");
-      setMsg(`${allItems.length} product(s) downloaded to Excel.`);
+      const {blob} = await apiBlob(`/products/export-data.xlsx?q=${encodeURIComponent(q)}`);
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = `products-data-${new Date().toISOString().slice(0, 10)}.xlsx`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 0);
+      setMsg("Product data downloaded to Excel with all stored fields available to your account, including nested fields.");
     } catch (error) {
       setMsg(error.message || "Unable to download product list");
     } finally {
@@ -2134,6 +2055,7 @@ export default function ProductPage() {
             type="button"
             disabled={productListDownloading}
             onClick={downloadProductListExcel}
+            title="Download all matching products with their stored MongoDB fields"
           >
             <Download size={16} />
             {productListDownloading ? "Downloading..." : "Download List"}

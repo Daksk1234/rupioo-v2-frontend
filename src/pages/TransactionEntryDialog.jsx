@@ -28,14 +28,14 @@ export default function TransactionEntryPage({channel="cash",initialTab="single"
  const[bankDefault,setBankDefault]=useState(""),[file,setFile]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState(""),[success,setSuccess]=useState("");
  useEffect(()=>{
   api("/transactions/voucher-party-options").then(d=>setParties(Array.isArray(d)?d:(d.items||[]))).catch(e=>setError(e.message));
-  if(isBank)fetchCompanyBankAccounts().then(list=>{
+  fetchCompanyBankAccounts().then(list=>{
     setBanks(list);const mainNumber=String(getUser()?.companyProfile?.bankDetails?.accountNumber||"").replace(/\s/g,"");
     const preferred=list.find(x=>x.isPrimary)||(mainNumber?list.find(x=>String(x.accountNumber||"").replace(/\s/g,"")===mainNumber):null)||list[0];
     const primary=String(preferred?._id||"");
     setBankDefault(primary);setRows(r=>r.map(x=>({...x,bankAccountId:x.bankAccountId||primary})));
   }).catch(e=>setError(e.message));
  },[isBank]);
- const available=useMemo(()=>new Map((isBank?[...parties,...banks.map(companyBankParty)]:parties).map(p=>[partyLabel(p),p])),[parties,banks,isBank]);
+ const available=useMemo(()=>new Map([...parties,...banks.map(companyBankParty)].map(p=>[partyLabel(p),p])),[parties,banks]);
  const field=(key,k,value)=>setRows(current=>current.map(r=>r.key===key?{...r,[k]:value}:r));
  const updateParty=(key,value)=>{
   const matched=available.get(value);
@@ -71,7 +71,12 @@ export default function TransactionEntryPage({channel="cash",initialTab="single"
      transactionType:r.transactionType,bankAccountId:isBank?r.bankAccountId:"",
      amount:Number(r.amount),remarks:r.remarks,mode:isBank?"BANK":"CASH"};
     try{
-     if(isBank&&party?.type==="BANK_ACCOUNT"){
+     if(!isBank&&resolved?.type==="BANK_ACCOUNT"){
+      await api('/transactions/contra',{method:'POST',body:JSON.stringify({
+       contraNo:r.transferNo,date:r.date,amount:Number(r.amount),remarks:r.remarks,
+       bankAccountId:resolved.id,direction:r.transactionType==="PAYMENT"?'DEPOSIT':'WITHDRAWAL',
+      })});
+     }else if(isBank&&party?.type==="BANK_ACCOUNT"){
       const currentBank=banks.find(b=>String(b._id)===String(r.bankAccountId));
       if(!currentBank)throw new Error("Selected account no longer exists");
       await api('/transactions/bank-transfer',{method:'POST',body:JSON.stringify({
@@ -120,11 +125,11 @@ export default function TransactionEntryPage({channel="cash",initialTab="single"
     {!isBank&&<div className="financeSafetyNote">CASH upload columns, in order: <strong>Date · Party Name · Remarks · Mode · Debit · Credit</strong>. Enter CASH in Mode. Leave Party Name blank to detect a unique party from Remarks. Unmatched or ambiguous names post to Suspense, never to a guessed customer. Debit decreases cash; Credit increases cash.</div>}
     <div className="formActions"><button className="btn primary" disabled={busy||!file} onClick={upload}><Upload size={15}/>{busy?"Uploading…":"Upload & Post"}</button></div>
    </div>:<>
-    <datalist id="transaction-master-parties">{(isBank?[...parties,...banks.map(companyBankParty)]:parties).map(p=><option key={`${p.type}-${p.id}`} value={partyLabel(p)}/>)}</datalist>
+    <datalist id="transaction-master-parties">{[...parties,...banks.map(companyBankParty)].map(p=><option key={`${p.type}-${p.id}`} value={partyLabel(p)}/>)}</datalist>
     <div className="transactionLineTableScroll"><table className="transactionLineTable"><thead><tr><th>Date *</th><th>Party Name *</th><th>Receipt / Payment *</th>{isBank&&<th>Bank Account *</th>}<th>Amount *</th><th>Remarks</th><th aria-label="Remove line"/></tr></thead>
     <tbody>{rows.map((r,i)=><tr key={r.key}>
      <td><input aria-label={`Date line ${i+1}`} value={r.date} placeholder="DD-MM-YYYY" onChange={e=>field(r.key,"date",e.target.value)}/></td>
-     <td><input aria-label={`Party line ${i+1}`} value={r.partyName} list="transaction-master-parties" placeholder="Search customer / user / transporter" onChange={e=>updateParty(r.key,e.target.value)}/></td>
+     <td><input aria-label={`Party line ${i+1}`} value={r.partyName} list="transaction-master-parties" placeholder="Search party or company bank account" onChange={e=>updateParty(r.key,e.target.value)}/></td>
      <td><select aria-label={`Transaction mode line ${i+1}`} value={r.transactionType} onChange={e=>field(r.key,"transactionType",e.target.value)}><option value="RECEIPT">Receipt</option><option value="PAYMENT">Payment</option></select></td>
      {isBank&&<td><select aria-label={`Bank line ${i+1}`} value={r.bankAccountId} onChange={e=>field(r.key,"bankAccountId",e.target.value)}><option value="">Select Account</option>{banks.map(b=><option key={b._id} value={b._id}>{b.bankName} · {b.accountNumber}</option>)}</select></td>}
      <td><input aria-label={`Amount line ${i+1}`} type="number" min="0.01" step="0.01" value={r.amount} onChange={e=>field(r.key,"amount",e.target.value)}/></td>
@@ -132,6 +137,7 @@ export default function TransactionEntryPage({channel="cash",initialTab="single"
      <td><button className="btn ghost" aria-label={`Remove line ${i+1}`} disabled={rows.length===1} onClick={()=>setRows(current=>current.filter(x=>x.key!==r.key))}><Trash2 size={15}/></button></td>
     </tr>)}</tbody></table></div>
     {isBank&&<div className="financeSafetyNote">For transfers between company banks, select the other bank in Party Name. With Payment, money moves FROM the selected Bank Account to the party bank; with Receipt it moves FROM the party bank INTO the selected Bank Account. The system posts ONE internal transfer, not customer income or expense.</div>}
+    {!isBank&&<div className="financeSafetyNote">Mode: <strong>Cash</strong>. Select a company bank account as the party for a cash transfer. Payment deposits cash into that bank; Receipt withdraws cash from that bank. Other parties create cash payments or cash receipts.</div>}
     <div className="transactionLineActions"><button className="btn ghost" onClick={()=>setRows(current=>[...current,blank(isBank?rows[rows.length-1]?.bankAccountId||bankDefault:"")])}><Plus size={15}/>Add More Row</button><button className="btn primary" disabled={busy} onClick={post}>{busy?"Posting…":`Post ${rows.length} Transaction${rows.length===1?"":"s"}`}</button></div>
    </>}
   </section>

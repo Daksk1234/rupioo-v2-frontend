@@ -58,8 +58,29 @@
 .cashbookNewTable th:nth-child(4),.cashbookNewTable th:nth-child(5){width:13%}
 .cashbookNewTable th:nth-child(6){width:15%}.cashbookNewTable th:nth-child(7),.cashbookNewTable th:nth-child(8){width:4%}
 .cashbookNewTable input[type="checkbox"]{cursor:pointer;width:15px;height:15px;min-width:15px}
-.cashbookParticular{text-align:left!important;white-space:normal;overflow-wrap:anywhere}
+.cashbookParticular{text-align:left!important;white-space:pre-wrap;overflow-wrap:anywhere}
 .cashbookParticular small{display:block;color:var(--muted,#64748b);font-weight:400;margin-top:4px}
+.cashSalesTable{min-width:800px;width:100%}.cashSalesTable th:nth-child(4){width:35%}
+.cashbookRestoredTable{min-width:1180px;width:100%;font-variant-numeric:tabular-nums}
+.cashbookRestoredTable th:nth-child(n){width:auto}
+.cashbookRestoredTable .cashbookSelectCol{width:36px}
+.cashbookRestoredTable .cashbookDateCol{width:110px}
+.cashbookRestoredTable .cashbookPartyCol{width:180px}
+.cashbookRestoredTable .cashbookModeCol{width:90px}
+.cashbookRestoredTable .cashbookAmountCol{width:145px}
+.cashbookRestoredTable .cashbookBalanceCol{width:150px}
+.cashbookRestoredTable .cashbookActionCol{width:56px}
+.cashbookRestoredTable th,.cashbookRestoredTable td{box-sizing:border-box;vertical-align:middle;overflow-wrap:anywhere}
+.cashbookRestoredTable td:nth-child(2),.cashbookRestoredTable td:nth-child(n+5){white-space:nowrap}
+.cashbookRestoredTable td:nth-child(3),.cashbookRestoredTable th:nth-child(3),
+.cashbookRestoredTable th:nth-child(4){text-align:left}
+.cashbookRestoredTable input[type="checkbox"]{width:15px;height:15px;min-width:15px;padding:0;vertical-align:middle;cursor:pointer}
+.cashbookRestoredTable .bookColumnToggle{max-width:100%;padding:5px 0}
+.cashbookRestoredTable .bookInlineInput{min-width:0}
+.cashbookMultiEditPanel{display:flex;flex-direction:column;gap:10px;margin:8px 0 14px;padding:14px;border:1px solid var(--border,#cbd5e1);border-radius:10px;background:var(--surface-secondary,#f6f8fb);font-size:12px}
+.cashbookMultiEditPanel p{margin:5px 0 0;color:var(--muted,#64748b);line-height:1.5}
+.cashbookMultiEditColumns,.cashbookMultiEditActions{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.cashbookMultiEditColumns .bookColumnToggle{border-color:var(--border,#cbd5e1);padding:6px 10px}
 .cashbookBulkTable{min-width:1150px}.cashbookBulkTable th,.cashbookBulkTable td{width:auto!important}
 .cashbookBulkTable td input:not([type='checkbox']),.cashbookBulkTable td select{min-width:170px}
 .cashbookError{color:#dc2626;font-size:11px}.cashbookWarning{font-size:11px;display:flex;align-items:center;gap:4px}
@@ -93,3 +114,52 @@
 .bookInlineRemarks{min-width:155px}
 .bookInlineHelp{display:block;margin:3px 0 9px;color:var(--muted,#67768b);font-size:12px;line-height:1.5}
 .cashbookNewTable th .bookColumnToggle{width:100%;justify-content:center}
+
+/* BANK page: compact single toolbar, including balances and column chooser. */
+.bankTransactionPage .bankMainToolbar{
+  display:flex;align-items:center;flex-wrap:wrap;gap:6px 8px;
+  overflow:visible;max-width:100%;padding:8px 0 9px;
+}
+.bankTransactionPage .bankMainToolbar .searchBox{
+  flex:1 1 155px;min-width:135px;max-width:245px;
+}
+.bankTransactionPage .bankMainToolbar>select{height:32px;max-width:205px;min-width:0}
+.bankTransactionPage .bankMainToolbar>.bankToolbarIcon{
+  flex:0 0 32px;width:32px;min-width:32px;height:32px;min-height:32px;
+  padding:0;display:inline-flex;align-items:center;justify-content:center;border-radius:7px;
+}
+.bankTransactionPage .bankMainToolbar .bankColumnEditorSlot{
+  display:inline-flex;align-items:center;justify-content:center;
+  padding:0;min-height:32px;margin:0;flex:0 0 auto;
+}
+.bankTransactionPage .bankMainToolbar .v2ColumnStudioSlot{
+  min-height:0;padding:0;display:inline-flex;align-items:center;
+}
+.bankTransactionPage .bankMainToolbar .v2ColumnTrigger{
+  min-height:32px;padding:5px 8px;border-radius:7px;font-size:11px;
+}
+.bankTransactionPage .bankMainToolbar .bankToolbarSummary{
+  display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px;
+  min-width:0;flex:1 1 auto;font-size:11px;line-height:1.3;
+}
+.bankTransactionPage .bankSummaryItem{display:inline-flex;align-items:center;gap:4px;white-space:nowrap;color:var(--muted,#64748b)}
+.bankTransactionPage .bankSummaryItem strong{font-variant-numeric:tabular-nums;color:var(--text,#223047);font-size:11px;font-weight:700}
+.bankTransactionPage .bankToolbarNotice{display:block;margin:3px 0 8px}
+.bankTransactionPage .bankTotalsWarning{color:#b45309;font-size:11px}
+/* Only BANK transaction detail rows change density; cash, ledger and other tables stay untouched. */
+.bankTransactionPage .transactionCenteredTable .smartDataTable>tbody>tr>td{
+  padding:4px 7px!important;min-height:28px;line-height:1.2;font-size:11px;
+}
+.bankTransactionPage .transactionCenteredTable .smartDataTable>thead>tr>th{
+  padding:6px 7px!important;line-height:1.2;
+}
+.bankTransactionPage .transactionCenteredTable .smartDataTable td .financeRemarkCell{line-height:1.25}
+.bankTransactionPage .transactionCenteredTable .smartDataTable td .btn{
+  min-height:24px;height:24px;padding:2px 5px;
+}
+@media(max-width:680px){
+  .bankTransactionPage .bankMainToolbar>select{max-width:calc(50vw - 28px)}
+  .bankTransactionPage .bankMainToolbar .bankToolbarSummary{flex-basis:100%}
+}
+.bankTransactionPage .bookMonthRow>td{padding:6px 8px}
+.bankTransactionPage .bookMonthToggle{min-height:24px}

@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Plus, RefreshCw, Search, Landmark, Pencil, Trash2, BookOpen, Download, Printer, ArrowLeft, AlertTriangle, CheckCircle2 } from 'lucide-react';
+import { Plus, RefreshCw, Search, Pencil, Trash2, BookOpen, Download, Printer, ArrowLeft, AlertTriangle, CheckCircle2, ChevronDown, ChevronRight } from 'lucide-react';
 import { api, getUser } from '../lib/api.js';
 import { currentFinancialYear, financialYearOptions } from '../lib/financialYear.js';
 import ChequeDepositSlipPage from './ChequeDepositSlipPage.jsx';
+import ChequeWorkflowPage from './ChequeWorkflowPage.jsx';
 import { accessForPath } from '../lib/permissionAccess.js';
 import '../cheque-control.css';
 
@@ -68,15 +69,20 @@ function ChequePartySelect({value='',initialName='',onChange}){
 function downloadCSV(rows,tab){const cols=tab==='issued'?[{key:'chequeNo',label:'Cheque No'},{key:'issuedDate',label:'Date Issued'},{key:'chequeDate',label:'Cheque Date'},{key:'issuedPartyName',label:'Issued Party'},{key:'issueFor',label:'Issued For'},{key:'amount',label:'Amount'},{key:'status',label:'Status'},{key:'bankName',label:'Bank'},{key:'clearedDate',label:'Cheque Cleared Date'},{key:'remarks',label:'Remarks'}]:[{key:'chequeNo',label:'Cheque No'},{key:'receivedDate',label:'Received Date'},{key:'chequeDate',label:'Cheque Date'},{key:'issuedByPartyName',label:'Received From'},{key:'ifsc',label:'IFSC'},{key:'issuerBankName',label:'Issuer Bank'},{key:'issuerBranchName',label:'Branch'},{key:'amount',label:'Amount'},{key:'status',label:'Status'},{key:'statusDate',label:'Status Date'},{key:'depositBankName',label:'Company Bank'},{key:'clearedDate',label:'Cheque Cleared Date'},{key:'ledgerStatus',label:'Ledger Status'},{key:'bounceCharge',label:'Bounce Charges'},{key:'remarks',label:'Remarks'}];const url=URL.createObjectURL(new Blob(['\uFEFF'+asCSV(rows,cols)],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download=`rupioo-cheques-${tab}.csv`;a.click();URL.revokeObjectURL(url);}
 
 export default function ChequeControlPage(){
-  const [params,setParams]=useSearchParams();const tab=['approvals','online','received'].includes(params.get('tab'))?'received':'issued';const issuePage=tab==='issued'&&params.get('view')==='issue';const slipPage=tab==='received'&&params.get('view')==='deposit-slip';const rights=accessForPath('/dms/cheque-control');
+  const [params,setParams]=useSearchParams();const tab=['pending','online','received'].includes(params.get('tab'))?params.get('tab'):'issued';const issuePage=tab==='issued'&&params.get('view')==='issue';const slipPage=tab==='received'&&params.get('view')==='deposit-slip';const rights=accessForPath('/dms/cheque-control');
   const [banks,setBanks]=useState([]),[books,setBooks]=useState([]),[items,setItems]=useState([]),[meta,setMeta]=useState({page:1,pages:1,total:0});
   const [fy,setFy]=useState(params.get('fy')||currentFinancialYear()),[category,setCategory]=useState(params.get('category')||'ALL'),[counts,setCounts]=useState({}),[partial,setPartial]=useState(false);
   const [onlineMatch,setOnlineMatch]=useState(null),[matchSuggestions,setMatchSuggestions]=useState([]);
   const [bankAccountId,setBankAccountId]=useState(''),[bookId,setBookId]=useState(''),[status,setStatus]=useState(''),[q,setQ]=useState(params.get('q')||''),[page,setPage]=useState(1);
   const [loading,setLoading]=useState(false),[error,setError]=useState(''),[message,setMessage]=useState('');
   const [deletingId,setDeletingId]=useState('');
+  const [selectedIds,setSelectedIds]=useState([]);
+  const [issuedOverview,setIssuedOverview]=useState({availablePreview:[],availableTotal:0,unclearedTotal:0,allTotal:0,remainingTotal:0});
+  const [remainingOpen,setRemainingOpen]=useState(false),[remainingPage,setRemainingPage]=useState(1);
+  const [remainingItems,setRemainingItems]=useState([]),[remainingMeta,setRemainingMeta]=useState({page:1,pages:1,total:0}),[remainingLoading,setRemainingLoading]=useState(false);
+  const bankInitialized=useRef(false);
   const [approvalOtp,setApprovalOtp]=useState({}),[approvalBusy,setApprovalBusy]=useState('');
-  const [ledgerTarget,setLedgerTarget]=useState(null),[bankReceivedDate,setBankReceivedDate]=useState(today());
+  const [ledgerTarget,setLedgerTarget]=useState(null),[bankReceivedDate,setBankReceivedDate]=useState(today()),[ledgerBankAccountId,setLedgerBankAccountId]=useState('');
   const [modal,setModal]=useState(''),[editRecord,setEditRecord]=useState(null),[form,setForm]=useState({});
   const [ifscInfo,setIfscInfo]=useState(null),[ifscLoading,setIfscLoading]=useState(false),[ifscError,setIfscError]=useState('');
   const [issueForm,setIssueForm]=useState(blankIssuePage),[nextLeaf,setNextLeaf]=useState(null),[nextLoading,setNextLoading]=useState(false),[issueBusy,setIssueBusy]=useState(false),[issueError,setIssueError]=useState(''),[issueNotice,setIssueNotice]=useState(''),[leafException,setLeafException]=useState('CANCELLED'),[exceptionReason,setExceptionReason]=useState(''),[nextVersion,setNextVersion]=useState(0);
@@ -90,13 +96,41 @@ export default function ChequeControlPage(){
       .finally(()=>{if(live)setIfscLoading(false);});
     return ()=>{live=false;};
   },[modal,form.ifsc]);
-  const changeTab=(next)=>{setParams({tab:next});setPage(1);setStatus('');setBookId('');setQ('');setError('');};
-  const loadBanks=useCallback(async()=>{try{const [bankResult,bookResult]=await Promise.all([api('/cheques/banks'),api('/cheques/issued/books')]);setBanks(bankResult.items||[]);setBooks(bookResult.items||[]);}catch(e){setError(e.message);}},[]);
+  const changeTab=(next)=>{setParams({tab:next});setPage(1);setStatus('');setBookId('');setQ('');setError('');setSelectedIds([]);setRemainingOpen(false);setRemainingPage(1);};
+  const loadBanks=useCallback(async()=>{try{
+    const [bankResult,bookResult]=await Promise.all([api('/cheques/banks'),api('/cheques/issued/books')]);
+    const bankList=bankResult.items||[];
+    setBanks(bankList);setBooks(bookResult.items||[]);
+    if(!bankInitialized.current){
+      const preferred=bankList.find(b=>b.isPrimary)||bankList[0];
+      if(preferred){bankInitialized.current=true;setBankAccountId(previous=>previous||preferred.bankAccountId);}
+    }
+  }catch(e){setError(e.message);}},[]);
   const load=useCallback(async()=>{setLoading(true);setError('');try{
     const query=new URLSearchParams({page:String(page),limit:'50'});if(bankAccountId)query.set('bankAccountId',bankAccountId);if(status)query.set('status',status);if(q.trim())query.set('q',q.trim());if(tab==='issued'&&bookId)query.set('bookId',bookId);if(tab==='received'){query.set('financialYear',fy);query.set('category',category);}
-    const result=await api(tab==='received'?`/cheques/company-received?${query}`:`/cheques/issued?${query}`);setItems(result.items||[]);setMeta(result.meta||{page,pages:1,total:0});setCounts(result.counts||{});setPartial(Boolean(result.partial));
+    const highlighted=tab==='issued'&&!status;
+    if(tab!=='issued'){setLoading(false);return;}
+    const result=await api(tab==='received'?`/cheques/company-received?${query}`:highlighted?`/cheques/issued/highlights?${query}`:`/cheques/issued?${query}`);
+    setItems(result.items||[]);setMeta(result.meta||{page,pages:1,total:0});setCounts(result.counts||{});setPartial(Boolean(result.partial));
+    if(highlighted)setIssuedOverview({availablePreview:result.availablePreview||[],availableTotal:result.availableTotal||0,unclearedTotal:result.unclearedTotal||0,allTotal:result.allTotal||0,remainingTotal:result.remainingTotal||0});
+    else setIssuedOverview({availablePreview:[],availableTotal:0,unclearedTotal:0,allTotal:0,remainingTotal:0});
   }catch(e){setError(e.message);}finally{setLoading(false);}},[tab,page,bankAccountId,bookId,status,q,fy,category]);
+  const loadRemaining=useCallback(async()=>{
+    if(tab!=='issued'||status)return;
+    setRemainingLoading(true);
+    try{
+      const query=new URLSearchParams({page:String(remainingPage),limit:'50'});
+      if(bankAccountId)query.set('bankAccountId',bankAccountId);
+      if(bookId)query.set('bookId',bookId);
+      if(q.trim())query.set('q',q.trim());
+      const result=await api(`/cheques/issued/remaining?${query}`);
+      setRemainingItems(result.items||[]);setRemainingMeta(result.meta||{page:remainingPage,pages:1,total:0});
+    }catch(e){setError(e.message);}finally{setRemainingLoading(false);}
+  },[tab,status,remainingPage,bankAccountId,bookId,q]);
   useEffect(()=>{loadBanks();},[loadBanks]);useEffect(()=>{if(!issuePage)load();},[load,issuePage]);
+  useEffect(()=>{setRemainingOpen(false);setRemainingPage(1);setRemainingItems([]);setSelectedIds([]);},[tab,bankAccountId,bookId,status,q]);
+  useEffect(()=>{setSelectedIds([]);},[page]);
+  useEffect(()=>{if(remainingOpen&&tab==='issued'&&!status)loadRemaining();},[remainingOpen,tab,status,loadRemaining]);
   useEffect(()=>{if(issuePage&&!issueForm.bankAccountId&&banks.length){setIssueForm(f=>({...f,bankAccountId:bankAccountId||banks.find(b=>b.isPrimary)?.bankAccountId||banks[0].bankAccountId}));}},[issuePage,issueForm.bankAccountId,banks,bankAccountId]);
   useEffect(()=>{
     if(!issuePage||!issueForm.bankAccountId){setNextLeaf(null);return;}
@@ -109,8 +143,8 @@ export default function ChequeControlPage(){
   },[issuePage,issueForm.bankAccountId,nextVersion]);
   const openIssuePage=()=>{setIssueForm({...blankIssuePage(),bankAccountId:bankAccountId||banks.find(b=>b.isPrimary)?.bankAccountId||banks[0]?.bankAccountId||''});setIssueError('');setIssueNotice('');setExceptionReason('');setNextLeaf(null);setParams({tab:'issued',view:'issue'});};
   const backToIssued=()=>{setParams({tab:'issued'});setPage(1);setError('');};
-  const openBook=()=>{setEditRecord(null);setForm({...blankBook(),bankAccountId:bankAccountId||banks[0]?.bankAccountId||''});setModal('book');};
-  const openReceived=(row=null)=>{setIfscInfo(null);setIfscError('');setEditRecord(row);setForm(row?{...blankReceived(),...row,amount:String(row.amount??'') }:{...blankReceived(),depositBankAccountId:bankAccountId||banks[0]?.bankAccountId||''});setModal('received');};
+  const openBook=()=>{setEditRecord(null);setForm({...blankBook(),bankAccountId:bankAccountId||banks.find(b=>b.isPrimary)?.bankAccountId||banks[0]?.bankAccountId||''});setModal('book');};
+  const openReceived=(row=null)=>{setIfscInfo(null);setIfscError('');setEditRecord(row);setForm(row?{...blankReceived(),...row,amount:String(row.amount??'') }:{...blankReceived(),depositBankAccountId:bankAccountId||banks.find(b=>b.isPrimary)?.bankAccountId||banks[0]?.bankAccountId||''});setModal('received');};
   const openIssued=(row)=>{setEditRecord(row);setForm({...blankIssued(),...row,amount:row.amount?String(row.amount):'',status:row.status});setModal('issued');};
   const update=(key,value)=>setForm(prev=>({...prev,[key]:value,...(key==='status'&&prev.status!==value?{statusDate:today()}:{} )}));
   const changeIssue=(key,value)=>setIssueForm(prev=>({...prev,[key]:value}));
@@ -187,7 +221,22 @@ export default function ChequeControlPage(){
       setMessage(tab==='issued'?'Issued cheque marked Cancelled; cheque number retained':'Unposted received cheque deleted');
       // Last item on a paginated page: return to the preceding page.
       if(items.length===1&&page>1)setPage(p=>p-1);else await load();
+      if(tab==='issued'&&remainingOpen)await loadRemaining();
     }catch(e){setError(e.message||'Deletion failed');window.alert(`Delete failed: ${e.message||'Unable to delete this cheque'}`);}
+    finally{setDeletingId('');}
+  };
+  const bulkDeleteIssued=async()=>{
+    if(deletingId||!selectedIds.length)return;
+    const reason=window.prompt(`Bulk delete ${selectedIds.length} selected cheque leaf/leaves?\nPhysical cheque numbers will be marked CANCELLED and kept in the audit trail. Enter a reason (minimum 5 characters):`,'Entered in error');
+    if(reason===null)return;
+    if(reason.trim().length<5){setError('Enter at least five characters for the bulk deletion reason.');return;}
+    if(!window.confirm(`Confirm cancellation of ${selectedIds.length} selected cheque leaf/leaves? Cancelled numbers cannot be reissued.`))return;
+    setDeletingId('BULK');setError('');setMessage('');
+    try{
+      const result=await api('/cheques/issued/bulk-cancel',{method:'POST',body:JSON.stringify({ids:selectedIds,reason:reason.trim()})});
+      setSelectedIds([]);setMessage(`${result.cancelled||selectedIds.length} cheque leaf/leaves cancelled; history retained.`);
+      await load();if(remainingOpen)await loadRemaining();
+    }catch(e){setError(e.message||'Bulk cheque deletion failed');}
     finally{setDeletingId('');}
   };
   const findOnlineMatches=async(row)=>{setError('');setOnlineMatch({row,statementRowId:''});setMatchSuggestions([]);
@@ -208,22 +257,48 @@ export default function ChequeControlPage(){
   };
   const postChequeLedger=async()=>{
     if(!ledgerTarget)return;setApprovalBusy(ledgerTarget.id);setError('');try{
-      const r=await api(`/cheques/company-received/${encodeURIComponent(ledgerTarget.id)}/post-ledger`,{method:'POST',body:JSON.stringify({financialYear:fy,bankReceivedDate})});
-      setMessage(`${r.receiptNo} posted to customer ledger using bank receipt date ${bankReceivedDate}.`);setLedgerTarget(null);await load();
+      const r=await api(`/cheques/company-received/${encodeURIComponent(ledgerTarget.id)}/post-ledger`,{method:'POST',body:JSON.stringify({financialYear:fy,bankReceivedDate,bankAccountId:ledgerBankAccountId})});
+      setMessage(`${r.receiptNo} posted to customer ledger and Bank Statement on ${bankReceivedDate}.`);setLedgerTarget(null);await load();
     }catch(e){setError(e.message);}finally{setApprovalBusy('');}
   };
   const statuses=tab==='issued'?['AVAILABLE','ISSUED','CLEARED','RETURNED','CANCELLED','LOST','STOLEN','MISTAKEN']:['NEEDS_REGISTRATION','BANK_MATCHED','PENDING_BANK_VERIFICATION','PENDING_WITH_SALESPERSON','PENDING_WITH_COLLECTOR','HANDOVER_REQUESTED','HANDOVER_OTP_ISSUED','HANDOVER_VERIFIED','PENDING_RECEIVED','RECEIVED','DEPOSITED','REDEPOSITED','CLEARED','RETURNED','BOUNCED','CANCELLED','LOST'];
   const header=tab==='issued'
-    ? ['Cheque No','Date Issued','Cheque Date','Issued Party','Amount','Cheque Cleared Date','Cleared / Uncleared','Exception Status','Actions']
+    ? ['Select','Cheque No','Date Issued','Cheque Date','Issued Party','Amount','Cheque Cleared Date','Cleared / Uncleared','Exception Status','Actions']
     : ['Type / Reference','Party Name','IFSC / UTR','Bank Details','Received Date','Cheque Date','Amount','Status','Status Date','Company Bank','Ledger','Actions'];
   // Each table has exactly nine fixed columns. Widths add up to 100%,
   // preventing long descriptions or newly entered dates from shifting headers.
   const columnWidths=tab==='issued'
-    ? [12,10,10,19,11,11,13,8,6]
+    ? [4,11,9,9,18,10,10,12,9,8]
     : [9,12,9,12,8,8,8,11,8,7,5,3];
-  const totalVisible=useMemo(()=>items.reduce((sum,r)=>sum+Number(r.amount||0),0),[items]);
+  const highlightedIssued=tab==='issued'&&!status;
+  const primaryRows=highlightedIssued?[...items,...issuedOverview.availablePreview]:items;
+  const displayRows=highlightedIssued&&remainingOpen?[...primaryRows,...remainingItems]:primaryRows;
+  const selectable=displayRows.filter(r=>['AVAILABLE','ISSUED','RETURNED'].includes(r.status));
+  const allSelected=tab==='issued'&&selectable.length>0&&selectable.every(r=>selectedIds.includes(r.id));
+  const toggleSelect=(id,checked)=>setSelectedIds(old=>checked?[...new Set([...old,id])]:old.filter(x=>x!==id));
+  const totalVisible=useMemo(()=>displayRows.reduce((sum,r)=>sum+Number(r.amount||0),0),[displayRows]);
+  const restToggle=highlightedIssued&&issuedOverview.remainingTotal>0?<div className="chequeExpandableBar">
+    <button type="button" className="btn ghost small" aria-expanded={remainingOpen} onClick={()=>{setRemainingOpen(v=>!v);setSelectedIds([]);}}>
+      {remainingOpen?<ChevronDown size={15}/>:<ChevronRight size={15}/>}
+      {remainingOpen?'Hide remaining cheque leaves':`Show remaining cheques (${issuedOverview.remainingTotal})`}
+    </button>
+    {remainingOpen&&<span>{remainingLoading?'Loading…':`Page ${remainingMeta.page||1} of ${remainingMeta.pages||1}`}</span>}
+    {remainingOpen&&<div className="chequeExpandablePager"><button type="button" className="btn ghost small" disabled={remainingLoading||remainingPage<=1} onClick={()=>{setRemainingPage(p=>p-1);setSelectedIds([]);}}>Previous</button><button type="button" className="btn ghost small" disabled={remainingLoading||remainingPage>=(remainingMeta.pages||1)} onClick={()=>{setRemainingPage(p=>p+1);setSelectedIds([]);}}>Next</button></div>}
+  </div>:null;
   const focused=params.get('focus')||'';const isFocused=r=>!!focused&&(focused===r.id||focused===r.receiptNo||focused===r.chequeNo);
 
+  // New verified-custody workflow. Company Issued remains on its existing register.
+  if(['received','pending','online'].includes(tab)&&!issuePage)return <div className="chequePage">
+    <section className="chequeTopbar"><div className="chequeTabs">
+      <button onClick={()=>changeTab('issued')}>Company Issued</button>
+      <button className={tab==='received'?'active':''} onClick={()=>changeTab('received')}>Company Received</button>
+      <button className={tab==='pending'?'active':''} onClick={()=>changeTab('pending')}>Pending Handover</button>
+      <button className={tab==='online'?'active':''} onClick={()=>changeTab('online')}>Online Payment</button>
+    </div><div className="chequeActions"><select value={fy} onChange={e=>{setFy(e.target.value);setPage(1)}} aria-label="Financial year">
+      {financialYearOptions(getUser(),{count:10,extra:[currentFinancialYear()]}).map(y=>typeof y==='string'?<option key={y} value={y}>{y}</option>:<option key={y.value} value={y.value}>{y.label}</option>)}
+    </select></div></section>
+    <ChequeWorkflowPage tab={tab} fy={fy} banks={banks} bankAccountId={bankAccountId} onBankChange={setBankAccountId}/>
+  </div>;
   if(slipPage)return <ChequeDepositSlipPage banks={banks} initialBankId={bankAccountId} canPrint={rights.download} onBack={()=>{setParams({tab:'received'});setError('');}}/>;
   if(issuePage)return <div className="chequePage chequeIssuePage">
     <section className="chequeIssueHead"><button type="button" className="btn ghost" onClick={backToIssued}><ArrowLeft size={16}/> Back to Company Issued</button><strong>Issue Cheque</strong><span>First available leaf · No manual cheque selection</span></section>
@@ -263,34 +338,40 @@ export default function ChequeControlPage(){
   </div>;
   return <div className="chequePage">
     <section className="chequeTopbar">
-      <div className="chequeTabs"><button className={tab==='issued'?'active':''} onClick={()=>changeTab('issued')}>Company Issued</button><button className={tab==='received'?'active':''} onClick={()=>changeTab('received')}>Company Received</button></div>
+      <div className="chequeTabs"><button className={tab==='issued'?'active':''} onClick={()=>changeTab('issued')}>Company Issued</button><button className={tab==='received'?'active':''} onClick={()=>changeTab('received')}>Company Received</button><button onClick={()=>changeTab('pending')}>Pending Handover</button><button onClick={()=>changeTab('online')}>Online Payment</button></div>
       <div className="chequeActions">
         {tab==='received'&&<select aria-label="Financial year" value={fy} onChange={e=>{setFy(e.target.value);setPage(1)}}>{financialYearOptions(getUser(),{count:10,extra:[currentFinancialYear()]}).map(y=>typeof y==='string'?<option key={y} value={y}>{y}</option>:<option key={y.value} value={y.value}>{y.label}</option>)}</select>}
         {tab==='received'&&<select aria-label="Received payment type" value={category} onChange={e=>{setCategory(e.target.value);setStatus('');setPage(1)}}><option value="ALL">All Received (Cheque + Online)</option><option value="CHEQUE">Cheques ({counts.cheques||0})</option><option value="ONLINE">Online / UPI ({counts.online||0})</option></select>}
 
-        <select aria-label="Bank account" value={bankAccountId} onChange={e=>{setBankAccountId(e.target.value);setPage(1)}}><option value="">All Company Banks</option>{banks.map(b=><option key={b.bankAccountId} value={b.bankAccountId}>{maskBank(b)}</option>)}</select>
+        <select aria-label="Bank account" value={bankAccountId} onChange={e=>{setBankAccountId(e.target.value);setBookId('');setPage(1)}}><option value="">All Company Banks</option>{banks.map(b=><option key={b.bankAccountId} value={b.bankAccountId}>{maskBank(b)}</option>)}</select>
         {tab==='issued'&&<select aria-label="Cheque book" value={bookId} onChange={e=>{setBookId(e.target.value);setPage(1)}}><option value="">All Cheque Books</option>{books.filter(b=>!bankAccountId||b.bankAccountId===bankAccountId).map(b=><option key={b.bookId} value={b.bookId}>{b.startingNo}–{b.endingNo}</option>)}</select>}
         {tab==='issued'&&rights.delete&&bookId&&<button className="btn ghost" type="button" title="Delete entire book only when all leaves are unused" onClick={async()=>{if(!window.confirm('Delete this UNUSED cheque book and all its available leaves? This is blocked once any leaf is issued, lost or cancelled.'))return;try{await api(`/cheques/issued/books/${encodeURIComponent(bookId)}`,{method:'DELETE'});setBookId('');setMessage('Unused cheque book deleted');await loadBanks();await load();}catch(e){setError(e.message);}}}><Trash2 size={15}/> Delete Unused Book</button>}
         <select aria-label="Cheque status" value={status} onChange={e=>{setStatus(e.target.value);setPage(1)}}><option value="">All Status</option>{statuses.map(s=><option key={s}>{s}</option>)}</select>
         <div className="chequeSearch"><Search size={15}/><input placeholder="Search cheque / party" value={q} onChange={e=>{setQ(e.target.value);setPage(1)}}/></div>
-        <button type="button" className="btn ghost" onClick={()=>{load();loadBanks();}} title="Refresh"><RefreshCw size={16}/></button>
-        {rights.download&&<button type="button" className="btn ghost" onClick={()=>downloadCSV(items,tab)} title="Export current page"><Download size={16}/></button>}
+        {tab==='received'&&<button type="button" className="btn ghost" onClick={()=>{load();loadBanks();}} title="Refresh"><RefreshCw size={16}/></button>}
+        {rights.download&&<button type="button" className="btn ghost" onClick={()=>downloadCSV(displayRows,tab)} title="Export displayed cheque rows"><Download size={16}/></button>}
         {rights.download&&tab==='received'&&<button type="button" className="btn primary" onClick={()=>setParams({tab:'received',view:'deposit-slip'})}><Printer size={16}/> Deposit Slips</button>}
         {rights.create&&tab==='issued'&&<button type="button" className="btn primary" onClick={openIssuePage}><Plus size={16}/>Issue Cheque</button>}
         {rights.edit&&tab==='received'&&<button type="button" className="btn ghost" title="Retry linkage for verified cheques" onClick={async()=>{if(!window.confirm('Retry registering verified cheques from original receipts? No second ledger entries are created.'))return;try{const r=await api('/collection-hub/sync-cheques',{method:'POST',body:JSON.stringify({financialYear:fy})});setMessage(`Cheque reconciliation: ${r.linked} linked, ${r.alreadyLinked} previously linked, ${r.needsReview?.length||0} need review.`);await load();}catch(e){setError(e.message);}}}>Sync Missing Cheques</button>}
+        {tab==='issued'&&rights.delete&&<button type="button" className="btn ghost chequeBulkDeleteButton" disabled={!selectedIds.length||Boolean(deletingId)} onClick={bulkDeleteIssued} title="Bulk delete selected cheque leaves (audit-preserving cancellation)"><Trash2 size={15}/> Bulk Delete{selectedIds.length?` (${selectedIds.length})`:''}</button>}
+        {tab==='issued'&&<div className="chequeColumnEditorSlot" data-column-studio-anchor="cheques" aria-label="Choose cheque register columns"/>}
         {rights.create&&<button type="button" className="btn ghost" onClick={tab==='issued'?openBook:()=>openReceived()}><Plus size={16}/>{tab==='issued'?'Register Cheque Book':'Receive Cheque'}</button>}
       </div>
     </section>
     {focused&&tab==='received'&&<div className="resultBanner" style={{background:'#fff3c4',border:'1px solid #eab308',color:'#713f12',display:'flex',alignItems:'center',gap:10}}>Highlighted receipt opened from Cashier Pending Handover — read-only in this view. <button className="btn ghost small" onClick={()=>setParams({tab:'received'})}>Exit highlight</button></div>}
     {error&&<div className="resultBanner bad" role="alert">{error}</div>}{message&&<div className="resultBanner good">{message}</div>}{partial&&tab==='received'&&<div className="resultBanner">Large register: this view has reached its current record scan cap. Narrow by FY and contact the administrator if older entries are not visible.</div>}
     <section className="panel chequeContent">
-      <div className="chequeSummary"><span><BookOpen size={16}/> {tab==='issued'?'Issued cheque leaves':'Received cheques'}: <strong>{meta.total}</strong></span><span>Current page amount: <strong>{money(totalVisible)}</strong></span><span>Cheque tracking only · Bank ledger updates separately</span></div>
+      <div className="chequeSummary"><span><BookOpen size={16}/> {tab==='issued'?'Issued cheque leaves':'Received cheques'}: <strong>{highlightedIssued?issuedOverview.allTotal:meta.total}</strong></span>{highlightedIssued&&<span>Uncleared: <strong>{issuedOverview.unclearedTotal}</strong> · Unissued: <strong>{issuedOverview.availableTotal}</strong></span>}<span>Current page amount: <strong>{money(totalVisible)}</strong></span><span>Cheque tracking only · Bank ledger updates separately</span></div>
       <div className="tableWrap chequeTableWrap" role="region" aria-label={`${tab==='issued'?'Company Issued':'Company Received'} cheque register`} tabIndex={0}>
         <table className={`chequeTable chequeTable--${tab}`}>
           <colgroup>{columnWidths.map((width,index)=><col key={index} style={{width:`${width}%`}}/>)}</colgroup>
-          <thead><tr>{header.map(label=><th scope="col" key={label}>{label}</th>)}</tr></thead>
+          <thead><tr>{header.map(label=><th scope="col" key={label}>{label==='Select'?<input type="checkbox" aria-label="Select all eligible cheque leaves displayed" disabled={!selectable.length||Boolean(deletingId)} checked={allSelected} onChange={e=>setSelectedIds(e.target.checked?selectable.map(r=>r.id):[])}/>:label}</th>)}</tr></thead>
           <tbody>
-            {items.map(r=><tr key={r.id} style={isFocused(r)?{background:'#fff3c4',outline:'2px solid #eab308',outlineOffset:'-2px'}:{}}>
+            {displayRows.map((r,index)=><React.Fragment key={r.id}>
+              {highlightedIssued&&remainingOpen&&index===primaryRows.length&&restToggle&&<tr className="chequeExpandRow"><td colSpan={header.length}>{restToggle}</td></tr>}
+              {highlightedIssued&&issuedOverview.availablePreview.length>0&&index===items.length&&<tr className="chequeGroupLabel"><td colSpan={header.length}>Next 3 unissued cheque leaves</td></tr>}
+              <tr style={isFocused(r)?{background:'#fff3c4',outline:'2px solid #eab308',outlineOffset:'-2px'}:{}}>
+              {tab==='issued'&&<td><input type="checkbox" aria-label={`Select cheque ${r.chequeNo}`} checked={selectedIds.includes(r.id)} disabled={Boolean(deletingId)||!['AVAILABLE','ISSUED','RETURNED'].includes(r.status)} onChange={e=>toggleSelect(r.id,e.target.checked)}/></td>}
               {tab==='issued'?<>
                 <td><div className="chequeCellTruncate" title={r.chequeNo||''}><strong>{r.chequeNo}</strong></div><small>{r.bankName}</small></td>
                 <td className="chequeDateCell">{displayChequeDate(r.issuedDate)}</td>
@@ -323,13 +404,14 @@ export default function ChequeControlPage(){
                 <td><span className="chequeCellTruncate" title={r.ledgerTransactionId||''}>{r.ledgerStatus||'NOT POSTED'}</span>{r.bounceChargeTransactionId&&<small>Bounce fee posted</small>}</td>
               </>}
               <td className="chequeActionCell"><div style={{display:'flex',gap:4,alignItems:'center'}}>
-                {tab==='received'&&r.entryType==='CHEQUE'&&r.approvalBundleId&&['RECEIVED','DEPOSITED','REDEPOSITED','CLEARED'].includes(r.status)&&rights.edit&&<button type="button" className="btn primary small" disabled={isFocused(r)||!!approvalBusy||r.ledgerStatus==='POSTED'} title="Post the approved cheque to customer ledger" onClick={()=>{setLedgerTarget(r);setBankReceivedDate(r.bankReceivedDate||today());}}>POST TO LEDGER</button>}
+                {tab==='received'&&r.entryType==='CHEQUE'&&r.approvalBundleId&&['RECEIVED','DEPOSITED','REDEPOSITED','CLEARED'].includes(r.status)&&rights.edit&&<button type="button" className="btn primary small" disabled={isFocused(r)||!!approvalBusy||r.ledgerStatus==='POSTED'} title="Post the approved cheque to customer ledger and Bank Statement" onClick={()=>{setLedgerTarget(r);setBankReceivedDate(r.bankReceivedDate||today());setLedgerBankAccountId(r.depositBankAccountId||bankAccountId||'');}}>POST TO LEDGER</button>}
                 {rights.edit&&<button type="button" disabled={isFocused(r)} className="btn ghost small" title="Edit cheque details when permitted; otherwise edit remarks without modifying financial postings" onClick={()=>editItem(r)}><Pencil size={15}/></button>}
                 {tab==='received'&&r.entryType==='ONLINE'&&r.status==='PENDING_BANK_VERIFICATION'&&<button type="button" className="btn ghost small" title="Match this online receipt to posted bank credit" onClick={()=>findOnlineMatches(r)}>Match</button>}
                 {rights.delete&&<button type="button" className="btn ghost small" aria-label={`Delete ${r.chequeNo||r.receiptNo||'cheque record'}`} title={tab==='received'?(r.deleteBlockedReason||'Delete independent, unposted cheque (requires reason)'):'Cancel issued cheque (audit retained)'} disabled={Boolean(deletingId)||isFocused(r)||tab==='issued'&&!['ISSUED','RETURNED'].includes(r.status)} onClick={()=>deleteItem(r)}><Trash2 size={15}/></button>}
               </div></td>
-            </tr>)}
-            {!items.length&&<tr><td colSpan={header.length} className="chequeEmpty">{loading?'Loading cheques…':tab==='issued'?'No issued cheques found. Register a cheque book or change filters.':'No received cheques or online collections found in this FY. Check filters and customer-OTP confirmation.'}</td></tr>}
+            </tr></React.Fragment>)}
+            {highlightedIssued&&issuedOverview.remainingTotal>0&&(!remainingOpen||remainingItems.length===0)&&<tr className="chequeExpandRow"><td colSpan={header.length}>{restToggle}</td></tr>}
+            {!displayRows.length&&<tr><td colSpan={header.length} className="chequeEmpty">{loading?'Loading cheques…':highlightedIssued?'No uncleared or unissued cheque leaves. Expand the remaining section to view historical cheques.':tab==='issued'?'No cheques match the selected status or search.':'No received cheques or online collections found in this FY. Check filters and customer-OTP confirmation.'}</td></tr>}
           </tbody>
         </table>
       </div>
@@ -342,8 +424,14 @@ export default function ChequeControlPage(){
         <button type="button" className="btn primary" disabled={!onlineMatch.statementRowId||loading} onClick={verifyOnlineMatch}>Confirm Bank Match</button>
         <button type="button" className="btn ghost" onClick={()=>setOnlineMatch(null)}>Cancel</button>
       </div>}
-      {ledgerTarget&&<div className="modalOverlay" role="presentation" onMouseDown={e=>{if(e.target===e.currentTarget)setLedgerTarget(null);}}><div className="panel chequeModal" role="dialog" aria-modal="true" aria-label="Post approved cheque to customer ledger"><strong>POST CHEQUE TO CUSTOMER LEDGER</strong><p style={{fontSize:11}}>{ledgerTarget.issuedByPartyName} · {ledgerTarget.chequeNo} · {money(ledgerTarget.amount)}</p><label className="chequeField"><span>Date Received in Bank *</span><input type="date" required value={bankReceivedDate} onChange={e=>setBankReceivedDate(e.target.value)}/></label><p style={{fontSize:11}}>Posts the original cheque receipt once. Actual cheque clearance is handled separately.</p><div className="chequeModalButtons"><button className="btn ghost" type="button" onClick={()=>setLedgerTarget(null)}>Cancel</button><button className="btn primary" type="button" disabled={!bankReceivedDate||!!approvalBusy} onClick={postChequeLedger}>CONFIRM POST TO LEDGER</button></div></div></div>}
-      <div className="chequeFooter"><span>Page {meta.page||1} of {meta.pages||1}</span><div><button className="btn ghost small" disabled={page<=1||loading} onClick={()=>setPage(p=>p-1)}>Previous</button><button className="btn ghost small" disabled={page>=(meta.pages||1)||loading} onClick={()=>setPage(p=>p+1)}>Next</button></div></div>
+      {ledgerTarget&&<div className="modalOverlay" role="presentation" onMouseDown={e=>{if(e.target===e.currentTarget)setLedgerTarget(null);}}><div className="panel chequeModal" role="dialog" aria-modal="true" aria-label="Post approved cheque to customer ledger and Bank Statement">
+        <strong>POST CHEQUE TO LEDGER &amp; BANK STATEMENT</strong><p style={{fontSize:11}}>{ledgerTarget.issuedByPartyName} · {ledgerTarget.chequeNo} · {money(ledgerTarget.amount)}</p>
+        <label className="chequeField"><span>Receiving Company Bank *</span><select aria-label="Cheque posting company bank" required value={ledgerBankAccountId} onChange={e=>setLedgerBankAccountId(e.target.value)}><option value="">Select company bank</option>{banks.map(bank=><option key={bank.bankAccountId} value={bank.bankAccountId}>{maskBank(bank)}</option>)}</select></label>
+        <label className="chequeField"><span>Date Received in Bank *</span><input type="date" required value={bankReceivedDate} onChange={e=>setBankReceivedDate(e.target.value)}/></label>
+        <p style={{fontSize:11}}>Credits the original customer receipt and the selected bank statement once, using this bank receipt date.</p>
+        <div className="chequeModalButtons"><button className="btn ghost" type="button" onClick={()=>setLedgerTarget(null)}>Cancel</button><button className="btn primary" type="button" disabled={!bankReceivedDate||!ledgerBankAccountId||!!approvalBusy} onClick={postChequeLedger}>CONFIRM POST TO LEDGER</button></div>
+      </div></div>}
+      <div className="chequeFooter"><span>{highlightedIssued?'Uncleared cheque page':'Page'} {meta.page||1} of {meta.pages||1}</span><div><button className="btn ghost small" disabled={page<=1||loading} onClick={()=>setPage(p=>p-1)}>Previous</button><button className="btn ghost small" disabled={page>=(meta.pages||1)||loading} onClick={()=>setPage(p=>p+1)}>Next</button></div></div>
     </section>
     {modal&&<div className="modalOverlay" role="presentation" onMouseDown={e=>{if(e.target===e.currentTarget)setModal('');}}><form className="panel chequeModal" onSubmit={save}>
       <div className="chequeModalTitle"><strong>{modal==='book'?'Register Company Cheque Book':modal==='issued'?`Update Issued Cheque ${editRecord?.chequeNo}`:editRecord?'Update Received Cheque':'Register Received Cheque'}</strong><button className="btn ghost small" type="button" onClick={()=>setModal('')}>Close</button></div>

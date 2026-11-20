@@ -1,207 +1,204 @@
-import React,{useEffect,useMemo,useState} from "react";
-import {ArrowDown,ArrowUp,ChevronDown,ChevronRight,Save,UsersRound} from "lucide-react";
-import DataTable from "../components/DataTable.jsx";
-import PageHeader from "../components/PageHeader.jsx";
-import EditMasterLink,{openMasterEdit} from "../components/EditMasterLink.jsx";
-import {api} from "../lib/api.js";
+import React, {useEffect, useMemo, useState} from "react";
+import {Building2, ChevronDown, ChevronUp, GitBranch, Pencil, Save, Search, ShieldCheck, Trash2, UsersRound, X} from "lucide-react";
+import EditMasterLink from "../components/EditMasterLink.jsx";
+import {api, getUser} from "../lib/api.js";
+import {hierarchyError, moveRoleToRank, roleId} from "./departmentHierarchyRules.js";
+import "./department-role-assignment.css";
 
-const id=v=>String(v?._id||v||"");
-const codeOf=r=>String(r?.code||"").trim().toUpperCase();
-const roleIdOfUser=u=>id(u?.roleId);
-const parentIdOfUser=u=>id(u?.assignedToUserId);
-const deptIdOfUser=u=>id(u?.departmentId);
-const roleNameOfUser=u=>u?.roleId?.name||u?.accountType||u?.role||"—";
-const branchNameOfUser=u=>u?.branchId?.name||u?.branch||"—";
-const statusOfUser=u=>String(u?.status||"ACTIVE").toUpperCase();
-const roleStatus=r=>String(r?.status||"ACTIVE").toUpperCase();
-const roleDepartmentId=r=>id(r?.departmentId);
+const items = value => Array.isArray(value) ? value : value?.items || [];
+const active = row => String(row.status || "ACTIVE").toUpperCase() === "ACTIVE";
+const sortedRoles = rows => [...rows].sort((a, b) => Number(a.hierarchyOrder || 0) - Number(b.hierarchyOrder || 0));
 
-export default function DepartmentRoleAssignmentPage(){
- const[departments,setDepartments]=useState([]),[departmentId,setDepartmentId]=useState(""),[roles,setRoles]=useState([]),[selected,setSelected]=useState([]),[stage,setStage]=useState(1),[msg,setMsg]=useState(""),[busy,setBusy]=useState(false);
- const[departmentUsers,setDepartmentUsers]=useState([]),[usersBusy,setUsersBusy]=useState(false),[selectedRoleId,setSelectedRoleId]=useState(""),[expandedUsers,setExpandedUsers]=useState({}),[roleCounts,setRoleCounts]=useState({total:0,current:0,unassigned:0,otherDepartment:0,inactive:0});
+function DepartmentDetails({department, canManage, onDeleted, onUpdated}) {
+  const did = roleId(department);
+  const [data, setData] = useState(null);
+  const [users, setUsers] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+  const [notice, setNotice] = useState(null);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState([]);
+  const [busy, setBusy] = useState(false);
+  const [roleFilter, setRoleFilter] = useState(null);
+  const [userSearch, setUserSearch] = useState("");
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [reload, setReload] = useState(0);
 
- useEffect(()=>{api("/access/departments").then(r=>setDepartments((Array.isArray(r)?r:[]).filter(x=>x.status==="ACTIVE"))).catch(e=>setMsg(e.message))},[]);
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setLoadError("");
+    (async () => {
+      try {
+        const [assignment, departmentUsers] = await Promise.all([
+          api(`/access/department-role-assignment/${did}`),
+          (async () => {
+            const all = [];
+            let page = 1, pages = 1;
+            do {
+              const result = await api(`/access/users?departmentId=${encodeURIComponent(did)}&page=${page}&limit=200`);
+              all.push(...items(result));
+              pages = Math.max(1, Number(result?.meta?.pages || 1));
+              page++;
+            } while (page <= pages);
+            return all.filter(user => roleId(user.departmentId) === did && user.status !== "DELETED");
+          })()
+        ]);
+        if (!cancelled) {
+          setData(assignment);
+          setUsers(departmentUsers);
+          setDraft(sortedRoles(assignment.assigned || []).map(roleId));
+        }
+      } catch (error) {
+        if (!cancelled) setLoadError(error.message);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [did, reload]);
 
- const loadDepartmentUsers=async did=>{
-  if(!did){setDepartmentUsers([]);return []}
-  setUsersBusy(true);
-  try{
-   let page=1,pages=1,all=[];
-   do{
-    const result=await api(`/access/users?page=${page}&limit=200`);
-    all.push(...(Array.isArray(result?.items)?result.items:[]));
-    pages=Math.max(1,Number(result?.meta?.pages||1));
-    page+=1;
-   }while(page<=pages&&page<=100);
-   const scoped=all.filter(u=>deptIdOfUser(u)===String(did)&&statusOfUser(u)!=="DELETED");
-   setDepartmentUsers(scoped);
-   return scoped;
-  }catch(e){setDepartmentUsers([]);setMsg(e.message);return []}finally{setUsersBusy(false)}
- };
-
- const load=async did=>{
-  setDepartmentId(did);setStage(1);setMsg("");setSelectedRoleId("");setExpandedUsers({});
-  if(!did){setRoles([]);setSelected([]);setDepartmentUsers([]);setRoleCounts({total:0,current:0,unassigned:0,otherDepartment:0,inactive:0});return;}
-  try{
-   const [data]=await Promise.all([api(`/access/department-role-assignment/${did}`),loadDepartmentUsers(did)]);
-   const all=data.roles||[];
-   setRoles(all);
-   setRoleCounts(data.roleCounts||{total:all.length,current:0,unassigned:0,otherDepartment:0,inactive:0});
-   setSelected((data.assigned||[]).sort((a,b)=>Number(a.hierarchyOrder||0)-Number(b.hierarchyOrder||0)).map(r=>id(r._id)));
-  }catch(e){setRoles([]);setSelected([]);setDepartmentUsers([]);setRoleCounts({total:0,current:0,unassigned:0,otherDepartment:0,inactive:0});setMsg(e.message)}
- };
-
- const selectedRows=useMemo(()=>selected.map(x=>roles.find(r=>id(r._id)===x)).filter(Boolean),[selected,roles]);
- const selectedDepartment=useMemo(()=>departments.find(d=>id(d._id)===departmentId)||null,[departments,departmentId]);
- const userCountByRole=useMemo(()=>{
-  const m=new Map();
-  departmentUsers.forEach(u=>{const key=roleIdOfUser(u);m.set(key,(m.get(key)||0)+1)});
-  return m;
- },[departmentUsers]);
- const selectedRole=useMemo(()=>roles.find(r=>id(r._id)===selectedRoleId)||null,[roles,selectedRoleId]);
- const selectedRoleUsers=useMemo(()=>selectedRoleId?departmentUsers.filter(u=>roleIdOfUser(u)===selectedRoleId):[],[departmentUsers,selectedRoleId]);
- const usersByParent=useMemo(()=>{
-  const m=new Map();
-  departmentUsers.forEach(u=>{const key=parentIdOfUser(u);if(!key)return;if(!m.has(key))m.set(key,[]);m.get(key).push(u)});
-  for(const list of m.values())list.sort((a,b)=>String(a.name||"").localeCompare(String(b.name||"")));
-  return m;
- },[departmentUsers]);
-
- const addRequired=(next,requiredCode)=>{
-  const rr=roles.find(x=>codeOf(x)===requiredCode);
-  if(!rr||roleStatus(rr)!=="ACTIVE")return;
-  const rDept=roleDepartmentId(rr);
-  if(rDept&&rDept!==String(departmentId))return;
-  if(!next.includes(id(rr._id)))next.push(id(rr._id));
- };
-
- const toggle=r=>{
-  const rid=id(r._id),code=codeOf(r),rDept=roleDepartmentId(r);
-  if(roleStatus(r)!=="ACTIVE")return setMsg(`${r.name} is INACTIVE. Activate it from Role Management before assigning it.`);
-  if(rDept&&rDept!==String(departmentId))return setMsg(`${r.name} is already assigned to ${r.assignedDepartmentName||"another Department"}. Remove it from that Department first.`);
-  setMsg("");
-  setSelected(v=>{
-   if(v.includes(rid)){
-    let next=v.filter(x=>x!==rid);
-    if(code==="SALES_PERSON")next=next.filter(x=>!["CUSTOMER"].includes(codeOf(roles.find(r=>id(r._id)===x))));
-    return next;
-   }
-   const next=[...v,rid];
-   if(code==="SALES_PERSON"){
-    addRequired(next,"SALES_MANAGER");
-    addRequired(next,"CUSTOMER");
-   }
-   if(code==="CUSTOMER")addRequired(next,"SALES_PERSON");
-   return next;
+  const roles = data?.roles || [];
+  const assigned = sortedRoles(data?.assigned || []);
+  const draftRows = draft.map(id => roles.find(role => roleId(role) === id)).filter(Boolean);
+  const available = roles.filter(role => active(role) && (!role.departmentId || roleId(role.departmentId) === did) && !draft.includes(roleId(role)));
+  const byId = useMemo(() => new Map(users.map(user => [roleId(user), user])), [users]);
+  const userHasRole = (user, role) => Boolean(role) && (roleId(user.roleId) === roleId(role) || (!user.roleId && user.role === role.code));
+  const usersForRole = role => users.filter(user => userHasRole(user, role));
+  const visibleUsers = users.filter(user => {
+    const matchesRole = roleFilter === "all" || (roleFilter === "unranked" ? !assigned.some(role => userHasRole(user, role)) : userHasRole(user, assigned.find(role => roleId(role) === roleFilter)));
+    return matchesRole && `${user.name || ""} ${user.mobile || ""} ${user.email || ""}`.toLowerCase().includes(userSearch.toLowerCase());
   });
- };
+  const canDelete = canManage && department.canDelete === true && department.isMasterTemplate === false;
+  const changed = draft.join("|") !== assigned.map(roleId).join("|");
 
- const orderedForRank=useMemo(()=>{
-  const arr=[...selectedRows];
-  const sm=arr.findIndex(r=>codeOf(r)==="SALES_MANAGER"),sp=arr.findIndex(r=>codeOf(r)==="SALES_PERSON"),cu=arr.findIndex(r=>codeOf(r)==="CUSTOMER");
-  if(sp>=0&&sm>=0&&sm>sp){const [r]=arr.splice(sm,1);arr.splice(Math.max(0,sp),0,r)}
-  const sp2=arr.findIndex(r=>codeOf(r)==="SALES_PERSON"),cu2=arr.findIndex(r=>codeOf(r)==="CUSTOMER");
-  if(sp2>=0&&cu2>=0&&cu2!==sp2+1){const [r]=arr.splice(cu2,1);const pos=arr.findIndex(x=>codeOf(x)==="SALES_PERSON");arr.splice(pos+1,0,r)}
-  return arr;
- },[selectedRows]);
+  const changeRank = (id, rank) => {
+    const next = moveRoleToRank(draftRows, id, rank);
+    if (next.findIndex(role => roleId(role) === id) !== rank - 1) return setNotice({error: true, text: "SALES_PERSON needs a rank immediately below it for CUSTOMER."});
+    const error = hierarchyError(next, roles);
+    if (error) return setNotice({error: true, text: error});
+    setDraft(next.map(roleId));
+    setNotice(null);
+  };
 
- useEffect(()=>{if(stage===2){const ids=orderedForRank.map(r=>id(r._id));if(ids.join("|")!==selected.join("|"))setSelected(ids)}},[stage]);
- useEffect(()=>{
-  if(stage!==2)return;
-  if(selectedRoleId&&selected.includes(selectedRoleId))return;
-  setSelectedRoleId(selected[0]||"");
- },[stage,selected,selectedRoleId]);
+  const addRole = id => {
+    if (!id) return;
+    const next = [...draftRows, roles.find(role => roleId(role) === id)];
+    const add = code => {
+      const required = roles.find(role => role.code === code && active(role));
+      if (required && !next.some(role => roleId(role) === roleId(required)) && (!required.departmentId || roleId(required.departmentId) === did)) next.push(required);
+    };
+    if (next.some(role => role.code === "CUSTOMER")) add("SALES_PERSON");
+    if (next.some(role => role.code === "SALES_PERSON")) { add("SALES_MANAGER"); add("CUSTOMER"); }
+    const manager = next.find(role => role.code === "SALES_MANAGER");
+    const salesperson = next.find(role => role.code === "SALES_PERSON");
+    const customer = next.find(role => role.code === "CUSTOMER");
+    if (manager && salesperson && next.indexOf(manager) > next.indexOf(salesperson)) {
+      next.splice(next.indexOf(manager), 1); next.splice(next.indexOf(salesperson), 0, manager);
+    }
+    if (customer && salesperson) { next.splice(next.indexOf(customer), 1); next.splice(next.indexOf(salesperson) + 1, 0, customer); }
+    const error = hierarchyError(next, roles);
+    if (error) return setNotice({error: true, text: error});
+    setDraft(next.map(roleId)); setNotice(null);
+  };
 
- const move=(idx,dir)=>{
-  const next=[...selected],j=idx+dir;if(j<0||j>=next.length)return;
-  [next[idx],next[j]]=[next[j],next[idx]];
-  const rows=next.map(x=>roles.find(r=>id(r._id)===x)).filter(Boolean);
-  const codes=rows.map(codeOf),sp=codes.indexOf("SALES_PERSON"),cu=codes.indexOf("CUSTOMER"),sm=codes.indexOf("SALES_MANAGER");
-  if(cu>=0&&cu!==sp+1)return setMsg("CUSTOMER must remain immediately below SALES_PERSON.");
-  if(sm>=0&&sp>=0&&sm>=sp)return setMsg("SALES_MANAGER must remain above SALES_PERSON.");
-  setMsg("");setSelected(next);
- };
+  const save = async () => {
+    const error = hierarchyError(draftRows, roles);
+    if (error) return setNotice({error: true, text: error});
+    setBusy(true); setNotice(null);
+    try {
+      const result = await api(`/access/department-role-assignment/${did}`, {method: "PUT", body: JSON.stringify({roleIds: draft})});
+      setEditing(false);
+      setRoleFilter(current => current === null || current === "all" || current === "unranked" || draft.includes(current) ? current : "all");
+      setNotice({text: `Hierarchy saved. ${Number(result?.reportingAssignmentsChanged || 0)} reporting assignment(s) updated.${result?.permissionsRemoved ? ` ${result.permissionsRemoved} permission assignment(s) outside the department ceiling removed.` : ""}`});
+      setReload(value => value + 1);
+      onUpdated();
+    } catch (error) { setNotice({error: true, text: error.message}); }
+    finally { setBusy(false); }
+  };
 
- const validate=()=>{
-  const codes=selectedRows.map(codeOf),sp=codes.indexOf("SALES_PERSON"),cu=codes.indexOf("CUSTOMER"),sm=codes.indexOf("SALES_MANAGER");
-  if(cu>=0&&sp<0)return "CUSTOMER can only be used below SALES_PERSON.";
-  if(sp>=0&&roles.some(r=>codeOf(r)==="CUSTOMER")&&cu<0)return "CUSTOMER must be included with SALES_PERSON.";
-  if(cu>=0&&cu!==sp+1)return "CUSTOMER must be immediately below SALES_PERSON.";
-  if(sp>=0&&roles.some(r=>codeOf(r)==="SALES_MANAGER")&&sm<0)return "SALES_MANAGER must be in the same Department as SALES_PERSON.";
-  if(sm>=0&&sp>=0&&sm>=sp)return "SALES_MANAGER must be above SALES_PERSON.";
-  return "";
- };
+  const removeDepartment = async () => {
+    setBusy(true); setNotice(null);
+    try {
+      await api(`/access/departments/${did}`, {method: "DELETE"});
+      onDeleted(department);
+    } catch (error) { setNotice({error: true, text: error.message}); }
+    finally { setBusy(false); }
+  };
 
- const next=()=>{if(!selected.length)return setMsg("Select at least one Role");setStage(2);setSelectedRoleId(selected[0]||"");setMsg("")};
- const save=async()=>{const e=validate();if(e)return setMsg(e);setBusy(true);try{const result=await api(`/access/department-role-assignment/${departmentId}`,{method:"PUT",body:JSON.stringify({roleIds:selected})});const removed=Number(result?.permissionsRemoved||0);setMsg(removed?`Department Role hierarchy saved. ${removed} permission assignment(s) outside the Department ceiling were removed.`:"Department Role hierarchy saved");await load(departmentId);setStage(2)}catch(err){setMsg(err.message)}finally{setBusy(false)}};
-
- const descendantsOf=rootId=>{
-  const out=[],seen=new Set([String(rootId)]),walk=(parent,depth)=>{
-   for(const child of usersByParent.get(String(parent))||[]){
-    const cid=id(child);if(!cid||seen.has(cid))continue;seen.add(cid);out.push({...child,_mappingDepth:depth});walk(cid,depth+1);
-   }
-  };walk(rootId,1);return out;
- };
- const toggleUser=idValue=>setExpandedUsers(v=>({...v,[idValue]:!v[idValue]}));
-
- return <>
-  <PageHeader title="Department Role Assignment" description="Choose a Department, rank its Roles, and inspect every user mapped under each parent Role."/>
-  {msg&&<div className={`resultBanner ${/error|invalid|required|must|cannot|not found|another department/i.test(msg)?"bad":"good"}`}>{msg}</div>}
-
-  <section className="panel editorPanel"><div className="formTitle"><div><h3>Select Department</h3><span>Select any Department to see its Role hierarchy and the users mapped under each Role.</span></div></div><div className="formGrid"><label>Department<select value={departmentId} onChange={e=>load(e.target.value)}><option value="">Select Department</option>{departments.map(d=><option key={d._id} value={d._id}>{d.name}</option>)}</select></label></div></section>
-  {selectedDepartment&&<div className="resultBanner good">MASTER Department permission ceiling: <b>{selectedDepartment.permissionConfigured?`${selectedDepartment.permissionCount||0} active permissions`:"Not configured yet"}</b> · Department users: <b>{departmentUsers.length}</b> · Roles visible: <b>{roleCounts.total}</b> ({roleCounts.current} here, {roleCounts.unassigned} unassigned, {roleCounts.otherDepartment} in other departments, {roleCounts.inactive} inactive)</div>}
-
-  {departmentId&&stage===1&&<section className="panel">
-   <div className="panelHead"><div><h3>Step 1 — Add Roles to Department</h3><p>Every company Role is shown here. Roles already assigned to another Department and inactive Roles stay visible but cannot be selected until they are made available.</p></div></div>
-   {roles.length?<div className="checkGrid">{roles.map(r=>{
-    const rid=id(r._id),rDept=roleDepartmentId(r),inactive=roleStatus(r)!=="ACTIVE",otherDepartment=Boolean(rDept)&&rDept!==String(departmentId),disabled=inactive||otherDepartment;
-    const assignmentLabel=inactive?"INACTIVE":otherDepartment?`Assigned to ${r.assignedDepartmentName||"another Department"}`:rDept===String(departmentId)?"In this Department":"Unassigned";
-    return <button type="button" key={r._id} disabled={disabled} title={disabled?assignmentLabel:"Click to include/exclude this Role"} className={selected.includes(rid)?"checked":""} onClick={()=>toggle(r)}>{r.name} • {r.code} • {r.sourceTemplateCode?"MASTER":"SUPERADMIN"} • {assignmentLabel} • {userCountByRole.get(rid)||0} user(s)</button>;
-   })}</div>:<div className="emptyState">No Roles found for this company. Create Roles from Role Management first.</div>}
-   <div className="formActions"><button className="btn primary" disabled={!roles.length||!selected.length} onClick={next}>Continue to Ranks</button></div>
-  </section>}
-
-  {departmentId&&stage===2&&<section className="panel">
-   <div className="panelHead"><div><h3>Step 2 — Set Role Ranks</h3><p>Rank 1 is highest. Use the Users button on any Role to inspect its mapped people and reporting chain.</p></div></div>
-   <DataTable rows={selectedRows.map((r,i)=>({...r,rank:i+1}))} columns={[
-    {key:"rank",label:"Rank"},{key:"name",label:"Role",render:r=><EditMasterLink to="/dms/roles" id={id(r._id)} resource="role">{r.name}</EditMasterLink>},{key:"code",label:"Code"},
-    {key:"users",label:"Users",render:r=><button type="button" className={`btn ${selectedRoleId===id(r._id)?"primary":"ghost"} compactRoleUsersBtn`} onClick={()=>setSelectedRoleId(id(r._id))}><UsersRound size={14}/>{userCountByRole.get(id(r._id))||0}</button>},
-    {key:"actions",label:"Move",render:r=>{const i=selectedRows.findIndex(x=>id(x._id)===id(r._id));const locked=codeOf(r)==="CUSTOMER";return <div className="rowActions"><button disabled={locked||i===0} onClick={()=>move(i,-1)}><ArrowUp/></button><button disabled={locked||i===selectedRows.length-1} onClick={()=>move(i,1)}><ArrowDown/></button></div>}}
-   ]}/>
-   <div className="formActions"><button className="btn ghost" onClick={()=>setStage(1)}>Back</button><button className="btn primary" disabled={busy} onClick={save}><Save size={15}/>Save Hierarchy</button></div>
-  </section>}
-
-  {departmentId&&stage===2&&selectedRole&&<section className="panel departmentUserMapPanel">
-   <div className="panelHead departmentUserMapHead"><div><h3>{selectedRole.name} — User Mapping</h3><p>All users holding this Role are shown first. Expand any person to see every user mapped below that person through the reporting hierarchy.</p></div><div className="roleUserCounter"><UsersRound size={16}/><b>{selectedRoleUsers.length}</b><span>role user(s)</span></div></div>
-   <div className="departmentRolePicker"><span>View Role</span><select value={selectedRoleId} onChange={e=>setSelectedRoleId(e.target.value)}>{selectedRows.map(r=><option key={r._id} value={r._id}>{r.name} ({userCountByRole.get(id(r._id))||0})</option>)}</select></div>
-   {usersBusy?<div className="emptyState">Loading users…</div>:!selectedRoleUsers.length?<div className="emptyState">No user is mapped to <b>{selectedRole.name}</b> in this Department yet.</div>:<div className="departmentUserTree">
-    {selectedRoleUsers.map(root=>{
-     const rootId=id(root),mapped=descendantsOf(rootId),isOpen=expandedUsers[rootId]!==false;
-     return <article className="departmentUserRoot" key={rootId}>
-      <button type="button" className="departmentUserRootHead" onClick={()=>toggleUser(rootId)}>
-       <span className="treeToggle">{mapped.length?(isOpen?<ChevronDown size={15}/>:<ChevronRight size={15}/>):<span className="treeDot"/>}</span>
-       <span className="userPrimary"><strong className="masterEditLink" role="button" tabIndex={0} onClick={e=>{e.stopPropagation();openMasterEdit({to:"/dms/users",id:rootId,resource:"user"})}} onKeyDown={e=>{if(e.key==="Enter"){e.stopPropagation();openMasterEdit({to:"/dms/users",id:rootId,resource:"user"})}}}>{root.name||"Unnamed User"}</strong><small>{root.designation||roleNameOfUser(root)}</small></span>
-       <span className="userContact"><b>{root.mobile||"—"}</b><small>{root.email||"No email"}</small></span>
-       <span className="userMeta"><b>{branchNameOfUser(root)}</b><small>{statusOfUser(root)}</small></span>
-       <span className="mappedCount">{mapped.length} mapped</span>
-      </button>
-      {isOpen&&mapped.length>0&&<div className="departmentMappedUsers">
-       <div className="mappedUsersHeader"><span>User</span><span>Role / Designation</span><span>Reports To</span><span>Contact</span><span>Branch</span><span>Status</span></div>
-       {mapped.map(u=>{
-        const parent=departmentUsers.find(x=>id(x)===parentIdOfUser(u));
-        return <div className="mappedUserRow" key={id(u)} style={{"--map-depth":Math.min(5,Number(u._mappingDepth||1))}}>
-         <span className="mappedUserName" data-label="User"><i/><EditMasterLink to="/dms/users" id={id(u)} resource="user">{u.name||"—"}</EditMasterLink></span>
-         <span data-label="Role / Designation"><b>{roleNameOfUser(u)}</b><small>{u.designation||"—"}</small></span>
-         <span data-label="Reports To"><EditMasterLink to="/dms/users" id={id(parent||u.assignedToUserId)} resource="user">{parent?.name||u.assignedToUserId?.name||"—"}</EditMasterLink></span>
-         <span data-label="Contact"><b>{u.mobile||"—"}</b><small>{u.email||"—"}</small></span>
-         <span data-label="Branch">{branchNameOfUser(u)}</span>
-         <span data-label="Status" className={`mappingStatus ${statusOfUser(u)==="ACTIVE"?"active":"inactive"}`}>{statusOfUser(u)}</span>
-        </div>
-       })}
+  return <section id={`department-${did}`} className="dra-detail" aria-label={`${department.name} hierarchy`} aria-busy={loading}>
+    <div className="dra-detail-head">
+      <div><h2>{editing ? "Edit hierarchy" : "Role hierarchy"}</h2><p>{editing ? "Change the rank beside each role. Rank 1 is the highest." : "Highest to lowest rank."}</p></div>
+      {!loading && !loadError && <div className="dra-actions">
+        {!editing && <button type="button" className="btn ghost" onClick={() => {setRoleFilter(roleFilter === null ? "all" : null); setUserSearch("");}}><UsersRound size={16}/>{roleFilter === null ? "View users" : "Hide users"}</button>}
+        {!editing && canManage && <button type="button" className="btn primary" onClick={() => {setDraft(assigned.map(roleId)); setEditing(true); setNotice(null); setConfirmDelete(false);}}><Pencil size={15}/>Edit hierarchy</button>}
+        {!editing && canDelete && <button type="button" className="btn danger" disabled={busy} onClick={() => setConfirmDelete(true)}><Trash2 size={15}/>Delete</button>}
+        {!editing && department.isMasterTemplate !== false && <span className="dra-protected" title="Departments created by MASTER cannot be deleted by a superadmin"><ShieldCheck size={15}/>MASTER department</span>}
       </div>}
-     </article>
-    })}
-   </div>}
-  </section>}
- </>;
+    </div>
+    {notice && <div className={`dra-notice ${notice.error ? "error" : "success"}`} role={notice.error ? "alert" : "status"}>{notice.text}</div>}
+    {loading ? <div className="dra-empty" role="status">Loading hierarchy and users…</div> : loadError ? <div className="dra-empty"><p role="alert">{loadError}</p><button type="button" className="btn ghost" onClick={() => setReload(value => value + 1)}>Try again</button></div> : <>
+      {confirmDelete && <div className="dra-delete-confirm" role="alert"><div><strong>Delete {department.name}?</strong><p>The department will be deactivated. Departments with users must be emptied first.</p></div><div className="dra-actions"><button type="button" className="btn ghost" disabled={busy} onClick={() => setConfirmDelete(false)}>Cancel</button><button type="button" className="btn danger" disabled={busy} onClick={removeDepartment}>{busy ? "Deleting…" : "Delete department"}</button></div></div>}
+      {editing ? <div className="dra-editor">
+        <div className="dra-edit-labels"><span>Role name</span><span>Rank</span></div>
+        {draftRows.map((role, index) => <div className="dra-edit-row" key={roleId(role)}>
+          <span>{role.name}</span>
+          <select aria-label={`Rank for ${role.name}`} value={index + 1} disabled={busy} onChange={event => changeRank(roleId(role), Number(event.target.value))}>{draftRows.map((_, rank) => <option key={rank} value={rank + 1}>{rank + 1}</option>)}</select>
+          <button type="button" className="dra-remove" aria-label={`Remove ${role.name}`} title={usersForRole(role).length ? "Roles with users cannot be removed" : "Remove role"} disabled={busy || usersForRole(role).length > 0} onClick={() => {setDraft(value => value.filter(id => id !== roleId(role))); setNotice(null);}}><X size={16}/></button>
+        </div>)}
+        {!draftRows.length && <div className="dra-empty">Add a role to start this department’s hierarchy.</div>}
+        <label className="dra-add-role">Add role<select value="" disabled={busy || !available.length} onChange={event => addRole(event.target.value)}><option value="">{available.length ? "Select a role" : "No unassigned roles available"}</option>{available.map(role => <option key={roleId(role)} value={roleId(role)}>{role.name}</option>)}</select></label>
+        <p className="dra-save-note">Users keep their roles and follow the new ranks. Reporting assignments update automatically when you save. An active user is required in each immediate parent role.</p>
+        <div className="dra-actions dra-editor-actions"><button type="button" className="btn ghost" disabled={busy} onClick={() => {setEditing(false); setDraft(assigned.map(roleId)); setNotice(null);}}>Cancel</button><button type="button" className="btn primary" disabled={busy || !changed || !draft.length} onClick={save}><Save size={16}/>{busy ? "Saving…" : "Save hierarchy"}</button></div>
+      </div> : <>
+        {assigned.length ? <ol className="dra-hierarchy">{assigned.map((role, index) => <li key={roleId(role)}>
+          <span className="dra-rank">{index + 1}</span><div className="dra-role-name"><strong>{role.name}</strong><span>{index === 0 ? "Highest rank" : `Reports to ${assigned[index - 1].name}`}</span></div>
+          <button type="button" className={`dra-user-count ${roleFilter === roleId(role) ? "selected" : ""}`} aria-label={`View ${role.name} users`} onClick={() => {setRoleFilter(roleId(role)); setUserSearch("");}}><UsersRound size={16}/>{usersForRole(role).length}<span>users</span></button>
+        </li>)}</ol> : <div className="dra-empty"><GitBranch size={26}/><strong>No roles assigned yet</strong><span>{canManage ? "Edit the hierarchy to add roles and set their ranks." : "A superadmin can add roles to this department."}</span></div>}
+        {roleFilter !== null && <div className="dra-users">
+          <div className="dra-users-head"><h3>Department users <span>{users.length}</span></h3><button type="button" className="dra-remove" aria-label="Close users" onClick={() => setRoleFilter(null)}><X size={18}/></button></div>
+          <div className="dra-user-filters"><label>Role<select value={roleFilter} onChange={event => setRoleFilter(event.target.value)}><option value="all">All roles ({users.length})</option>{assigned.map(role => <option key={roleId(role)} value={roleId(role)}>{role.name} ({usersForRole(role).length})</option>)}<option value="unranked">Unranked roles</option></select></label><label className="dra-search"><Search size={17}/><input aria-label="Search department users" placeholder="Search name, mobile or email" value={userSearch} onChange={event => setUserSearch(event.target.value)}/></label></div>
+          {visibleUsers.length ? <div className="dra-table-wrap"><table className="dra-user-table"><thead><tr><th>User</th><th>Role / rank</th><th>Reports to</th><th>Contact</th><th>Branch</th><th>Status</th></tr></thead><tbody>{visibleUsers.map(user => {
+            const role = assigned.find(row => userHasRole(user, row));
+            const parent = byId.get(roleId(user.assignedToUserId)) || user.assignedToUserId;
+            return <tr key={roleId(user)}><td data-label="User"><EditMasterLink to="/dms/users" id={roleId(user)} resource="user">{user.name || "Unnamed user"}</EditMasterLink></td><td data-label="Role / rank"><span>{role?.name || user.roleId?.name || user.role || "—"}<small>{role ? `Rank ${assigned.indexOf(role) + 1}` : "Unranked"}</small></span></td><td data-label="Reports to">{parent?.name || "—"}</td><td data-label="Contact"><span>{user.mobile || "—"}<small>{user.email || ""}</small></span></td><td data-label="Branch">{user.branchId?.name || user.branch || "—"}</td><td data-label="Status"><span className={`dra-status ${active(user) ? "active" : ""}`}>{user.status || "ACTIVE"}</span></td></tr>;
+          })}</tbody></table></div> : <div className="dra-empty">{userSearch ? "No users match your search." : "No users in this role yet."}</div>}
+        </div>}
+      </>}
+    </>}
+  </section>;
+}
+
+export default function DepartmentRoleAssignmentPage() {
+  const [departments, setDepartments] = useState([]);
+  const [expanded, setExpanded] = useState("");
+  const [search, setSearch] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+  const canManage = getUser()?.role === "SUPERADMIN";
+  const load = async () => {
+    try {setDepartments(items(await api("/access/departments")).filter(active)); setError("");}
+    catch (err) {setError(err.message);}
+    finally {setLoading(false);}
+  };
+  useEffect(() => {load();}, []);
+  const filtered = departments.filter(department => `${department.name} ${department.code || ""}`.toLowerCase().includes(search.toLowerCase()));
+
+  return <div className="dra-page">
+    <div className="dra-toolbar"><div><h1>Department role assignment</h1><p>Expand a department to view its hierarchy and manage role ranks.</p></div><label className="dra-search"><Search size={18}/><input aria-label="Search departments" placeholder="Search departments" value={search} onChange={event => setSearch(event.target.value)}/></label></div>
+    {message && <div className="dra-notice success" role="status">{message}</div>}
+    {error && <div className="dra-notice error" role="alert">{error} <button type="button" className="btn ghost" onClick={load}>Try again</button></div>}
+    {loading ? <div className="dra-empty" role="status">Loading departments…</div> : !filtered.length ? <div className="dra-empty"><Building2 size={30}/><strong>{search ? "No matching departments" : "No active departments"}</strong><span>{search ? "Try a different department name." : "Departments will appear here when available."}</span></div> : <div className="dra-department-grid">{filtered.map(department => {
+        const did = roleId(department), isOpen = expanded === did;
+        return <article key={did} className={`dra-card ${isOpen ? "expanded" : ""}`}>
+          <button type="button" className="dra-card-toggle" aria-expanded={isOpen} aria-controls={`department-${did}`} onClick={() => setExpanded(isOpen ? "" : did)}>
+          <span className="dra-card-top"><span className="dra-department-icon"><Building2 size={22}/></span><span className="dra-owner">{department.isMasterTemplate === false ? "SUPERADMIN" : "MASTER"}</span></span>
+          <strong>{department.name}</strong><span className="dra-card-description">{department.description || department.code || "Department hierarchy"}</span>
+          <span className="dra-card-bottom"><span>{isOpen ? "Collapse hierarchy" : "Expand hierarchy"}</span>{isOpen ? <ChevronUp size={18}/> : <ChevronDown size={18}/>}</span>
+          </button>
+          {isOpen && <DepartmentDetails department={department} canManage={canManage} onUpdated={load} onDeleted={deleted => {setExpanded(""); setDepartments(value => value.filter(row => roleId(row) !== roleId(deleted))); setMessage(`${deleted.name} deleted.`);}}/>}
+        </article>;
+      })}</div>}
+  </div>;
 }

@@ -16,6 +16,8 @@ import { addBillingPeriod, normalizeBillingCycle, subscriptionSnapshot } from ".
 import { eligibleUsersForDepartment, getAssignmentOptions, reconcilePincodeAssignmentsForDepartment } from "../services/assignmentHierarchyService.js";
 import { DEFAULT_TALLY_ACCOUNT_TYPES, ensureDefaultTallyAccountTypes } from "../config/defaultTallyAccountTypes.js";
 
+import { canDeleteCompanyDepartment, planDepartmentReporting } from "../services/departmentReportingPlan.js";
+
 const router = express.Router();
 router.use(requireAuth);
 const upload = multer({storage:multer.memoryStorage(),limits:{fileSize:30*1024*1024}});
@@ -236,10 +238,10 @@ const hasDmsAccess = (row={}) => (row.apps||[]).includes("dms") || Boolean(row.d
 const masterDepartments = (filter = {}) =>
   Department.find({ tenantKey: MASTER_DEPARTMENT_TENANT, ...filter });
 
-const activeMasterDepartmentById = (departmentId) =>
+const activeMasterDepartmentById = (departmentId, tenantKey = MASTER_DEPARTMENT_TENANT) =>
   Department.findOne({
     _id: departmentId,
-    tenantKey: MASTER_DEPARTMENT_TENANT,
+    tenantKey: { $in: [MASTER_DEPARTMENT_TENANT, tenantKey] },
     status: "ACTIVE",
   });
 
@@ -337,7 +339,7 @@ const effectiveRolePermissionCeiling = async (req, departmentId) => {
   if (!departmentId) return companyCeiling || [];
   const department = await Department.findOne({
     _id: departmentId,
-    tenantKey: MASTER_DEPARTMENT_TENANT,
+    tenantKey: { $in: [MASTER_DEPARTMENT_TENANT, req.auth.tenantKey] },
     status: "ACTIVE",
   }).lean();
   if (!department) return [];
@@ -788,6 +790,10 @@ router.delete("/groups/:id", async (req,res) => {
 router.get("/users", async (req,res) => {
   const tenantKey=tenantFilter(req), page=Number(req.query.page||1), limit=Math.min(200,Number(req.query.limit||50)), q=String(req.query.q||"").trim();
   const filter={tenantKey};
+  if(req.query.departmentId){
+    if(!/^[a-f0-9]{24}$/i.test(String(req.query.departmentId)))return fail(res,"Invalid Department ID",400);
+    filter.departmentId=req.query.departmentId;
+  }
   if(q) filter.$or=[
     {name:new RegExp(q,"i")},{email:new RegExp(q,"i")},{accountType:new RegExp(q,"i")},
     {tallyAccountTypeName:new RegExp(q,"i")},{tallyAccountTypeCode:new RegExp(q,"i")},{designation:new RegExp(q,"i")},
@@ -1171,7 +1177,11 @@ router.get("/departments", async (req,res) => {
   const assignmentEnabled=new Set(
     tenantRoles.filter(r=>Number(r.hierarchyOrder||0)>0&&String(r.code||"").toUpperCase()==="SALES_PERSON").map(r=>String(r.departmentId))
   );
-  return ok(res,shaped.map(row=>({...row,canEdit:false,canDelete:false,customerAssignmentEnabled:assignmentEnabled.has(String(row._id))})));
+  const companyDepartments=await Department.find({tenantKey:req.auth.tenantKey,status:"ACTIVE"}).sort({name:1}).lean();
+  return ok(res,[...shaped,...companyDepartments.map(row=>({
+    ...row,isMasterTemplate:false,permissionCount:operationalPermissions(row.permissions||[]).length,
+    permissionConfigured:row.permissionConfigured===true
+  }))].map(row=>({...row,canEdit:false,canDelete:canDeleteCompanyDepartment(req.auth,row),customerAssignmentEnabled:assignmentEnabled.has(String(row._id))})));
 });
 
 // Download a live XLSX permission matrix for every MASTER Department. The same
@@ -1395,11 +1405,23 @@ router.put("/departments/:id", async (req,res) => {
 });
 
 router.delete("/departments/:id", async (req,res) => {
-  if(req.auth.role!=="MASTER")return fail(res,"Only MASTER can deactivate Departments",403);
-  const row=await Department.findOne({_id:req.params.id,tenantKey:MASTER_DEPARTMENT_TENANT});
-  if(!row)return fail(res,"MASTER Department not found",404);
+  if(!["MASTER","SUPERADMIN"].includes(req.auth.role))return fail(res,"Department administration access required",403);
+  if(!/^[a-f0-9]{24}$/i.test(req.params.id))return fail(res,"Invalid Department ID",400);
+  const row=await Department.findOne({_id:req.params.id,tenantKey:{$in:[MASTER_DEPARTMENT_TENANT,req.auth.tenantKey]}});
+  if(!row)return fail(res,"Department not found",404);
+  if(req.auth.role!=="MASTER"){
+    if(!canDeleteCompanyDepartment(req.auth,row))return fail(res,"SUPERADMIN cannot delete a Department created by MASTER",403);
+    const departmentRoles=await Role.find({tenantKey:req.auth.tenantKey,departmentId:row._id}).select("_id code").lean();
+    const users=await User.countDocuments({tenantKey:req.auth.tenantKey,status:{$ne:"DELETED"},$or:[
+      {departmentId:row._id},{roleId:{$in:departmentRoles.map(role=>role._id)}},
+      {roleId:null,role:{$in:departmentRoles.map(role=>role.code)}}
+    ]});
+    if(users)return fail(res,"Move existing users to another Department before deleting this Department",409);
+    await Role.updateMany({tenantKey:req.auth.tenantKey,departmentId:row._id},{$unset:{departmentId:1},$set:{hierarchyOrder:0}});
+    await PincodeAssignment.updateMany({tenantKey:req.auth.tenantKey,departmentId:row._id},{$set:{status:"INACTIVE",userIds:[]}});
+  }else if(row.tenantKey!==MASTER_DEPARTMENT_TENANT)return fail(res,"MASTER Department not found",404);
   row.status="INACTIVE";row.updatedBy=req.auth.sub;await row.save();
-  return ok(res,{id:row._id,status:row.status},"MASTER Department deactivated");
+  return ok(res,{id:row._id,status:row.status},"Department deactivated");
 });
 
 // Roles are created first from Role Management. This page then assigns those
@@ -1439,7 +1461,8 @@ router.get("/department-role-assignment/:departmentId", async (req,res) => {
   if(req.auth.role!=="SUPERADMIN")return fail(res,"Only SUPERADMIN can manage Department Role assignment",403);
   const tenantKey=req.auth.tenantKey;
   await migrateLegacyTenantDepartments(tenantKey);
-  const department=await Department.findOne({_id:req.params.departmentId,tenantKey:MASTER_DEPARTMENT_TENANT}).lean();
+  if(!/^[a-f0-9]{24}$/i.test(req.params.departmentId))return fail(res,"Invalid Department ID",400);
+  const department=await activeMasterDepartmentById(req.params.departmentId,tenantKey).lean();
   if(!department)return fail(res,"Department not found",404);
 
   // Show Roles already in this Department plus unassigned tenant Roles. Roles
@@ -1457,10 +1480,12 @@ router.put("/department-role-assignment/:departmentId", async (req,res) => {
   if(req.auth.role!=="SUPERADMIN")return fail(res,"Only SUPERADMIN can manage Department Role assignment",403);
   const tenantKey=req.auth.tenantKey;
   await migrateLegacyTenantDepartments(tenantKey);
-  const department=await activeMasterDepartmentById(req.params.departmentId);
-  if(!department)return fail(res,"Active MASTER Department not found",404);
+  if(!/^[a-f0-9]{24}$/i.test(req.params.departmentId))return fail(res,"Invalid Department ID",400);
+  const department=await activeMasterDepartmentById(req.params.departmentId,tenantKey);
+  if(!department)return fail(res,"Active Department not found",404);
   const roleIds=Array.isArray(req.body.roleIds)?req.body.roleIds.map(String).filter(Boolean):[];
   if(!roleIds.length)return fail(res,"Select at least one Role",400);
+  if(new Set(roleIds).size!==roleIds.length||roleIds.some(id=>!/^[a-f0-9]{24}$/i.test(id)))return fail(res,"Role IDs must be valid and unique",400);
 
   const roles=await Role.find({_id:{$in:roleIds},tenantKey,status:"ACTIVE"});
   if(roles.length!==roleIds.length)return fail(res,"One or more selected Roles are invalid",409);
@@ -1494,9 +1519,17 @@ router.put("/department-role-assignment/:departmentId", async (req,res) => {
   const selectedSet=new Set(roleIds);
   for(const role of currentRoles){
     if(selectedSet.has(String(role._id)))continue;
-    const users=await User.countDocuments({tenantKey,status:"ACTIVE",$or:[{roleId:role._id},{role:role.code}]});
-    if(users)return fail(res,`${role.name} has active users and cannot be removed from this Department.`,409);
+    const users=await User.countDocuments({tenantKey,status:{$ne:"DELETED"},$or:[{roleId:role._id},{roleId:null,role:role.code}]});
+    if(users)return fail(res,`${role.name} has users and cannot be removed from this Department.`,409);
   }
+
+  // Validate the complete reporting plan before changing any persisted ranks.
+  const rankedUsers=await User.find({tenantKey,status:{$ne:"DELETED"},$or:[
+    {roleId:{$in:roleIds}},{roleId:null,role:{$in:ordered.map(role=>role.code)}}
+  ]}).select("_id role roleId status assignedToUserId branchId").lean();
+  let reportingChanges;
+  try{reportingChanges=planDepartmentReporting(ordered,rankedUsers);}
+  catch(error){return fail(res,error.message,error.statusCode||409);}
 
   for(const role of currentRoles){
     if(!selectedSet.has(String(role._id))){
@@ -1523,12 +1556,18 @@ router.put("/department-role-assignment/:departmentId", async (req,res) => {
     );
   }
 
+  if(reportingChanges.length)await User.bulkWrite(reportingChanges.map(change=>({updateOne:{
+    filter:{_id:change.userId,tenantKey},
+    update:change.parentUserId?{$set:{assignedToUserId:change.parentUserId}}:{$unset:{assignedToUserId:1}}
+  }})));
+
   await reconcilePincodeAssignmentsForDepartment(tenantKey,department._id,CustomerLink);
   return ok(res,{
     departmentId:String(department._id),
     departmentPermissionConfigured:departmentConfigured,
     departmentPermissionCount:operationalPermissions(department.permissions||[]).length,
     permissionsRemoved,
+    reportingAssignmentsChanged:reportingChanges.length,
     roles:ordered.map((r,i)=>({_id:String(r._id),name:r.name,code:r.code,rank:i+1,permissionCount:(r.permissions||[]).length})),
     customerAssignmentEnabled:sp>=0
   },permissionsRemoved?`Department Role hierarchy saved. ${permissionsRemoved} permission assignment(s) outside the Department ceiling were removed.`:"Department Role hierarchy saved");

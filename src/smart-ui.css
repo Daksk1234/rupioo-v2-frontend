@@ -2020,3 +2020,7 @@ input, select, textarea, button { max-width: 100%; }
   .salesInvoiceFullWidth .oldDmsTopLine > label.od-wide { flex-basis: 100% !important; }
   .salesInvoiceFullWidth .oldDmsProductRow .oldDmsRemoveBtn { grid-column: 2 !important; margin-top: 0; }
 }
+
+/* DMS standard: center table values within their column, including numeric cells. */
+.topNavContent .tableWrap :is(th,td),
+.topNavContent .smartDataTable :is(th,td){text-align:center!important;vertical-align:middle}

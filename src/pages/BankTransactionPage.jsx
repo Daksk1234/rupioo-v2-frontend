@@ -8,19 +8,18 @@ import {
   Download,
   FileSpreadsheet,
   Landmark,
-  RefreshCw,
   Search,
   Trash2,
   Pencil,
+  Plus,
   Upload,
   X,
 } from "lucide-react";
 import PageHeader from "../components/PageHeader.jsx";
 import DataTable from "../components/DataTable.jsx";
 import BookMonthAccordion from "../components/BookMonthAccordion.jsx";
-import EditMasterLink from "../components/EditMasterLink.jsx";
 import { api, getUser } from "../lib/api.js";
-import { mayEditPostedVoucher, mayDeletePostedVoucher } from "../lib/voucherEditPermissions.js";
+import { mayDeletePostedVoucher } from "../lib/voucherEditPermissions.js";
 import {isBookSuperadmin,bookCorrectionSourceKey,deleteBookRow} from '../lib/superadminBookCorrection.js';
 import { useBankCashColumnEditor } from "../lib/useBankCashColumnEditor.jsx";
 import {
@@ -156,7 +155,6 @@ export default function BankTransactionPage({ statementPage = false }) {
     [totals, setTotals] = useState({ debit: 0, credit: 0, possiblyTruncated: false }),
     [meta, setMeta] = useState({ page: 1, pages: 1, total: 0 });
   const [bankFilter, setBankFilter] = useState(""),
-    [typeFilter, setTypeFilter] = useState("ALL"),
     [q, setQ] = useState(""),
     [page, setPage] = useState(1),
     [selected, setSelected] = useState([]);
@@ -174,8 +172,14 @@ export default function BankTransactionPage({ statementPage = false }) {
   const inline = useBankCashColumnEditor({channel: "bank", user, rows, financialYear: fy,
     onSaved: () => refreshBooks(), setError, setMessage: setMsg});
 
+  // Search works without a Refresh button; Enter still applies immediately.
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSubmittedQ(q), 300);
+    return () => window.clearTimeout(timer);
+  }, [q]);
+
   // Never carry an unsaved correction over to another bank/FY/filter.
-  useEffect(() => { inline.cancel(); }, [fy, bankFilter, typeFilter, submittedQ]);
+  useEffect(() => { inline.cancel(); }, [fy, bankFilter, submittedQ]);
 
   const loadBanks = () =>
     fetchCompanyBankAccounts(fy)
@@ -255,7 +259,7 @@ export default function BankTransactionPage({ statementPage = false }) {
     try {
       setError("");
       const { fromDate, toDate } = monthBounds(fy, openMonth);
-      const d = await api(`/banks/transactions?financialYear=${encodeURIComponent(fy)}&fromDate=${encodeURIComponent(fromDate)}&toDate=${encodeURIComponent(toDate)}&bankAccountId=${encodeURIComponent(bankFilter)}&type=${encodeURIComponent(typeFilter)}&q=${encodeURIComponent(submittedQ)}&page=${next}&limit=50`);
+      const d = await api(`/banks/transactions?financialYear=${encodeURIComponent(fy)}&fromDate=${encodeURIComponent(fromDate)}&toDate=${encodeURIComponent(toDate)}&bankAccountId=${encodeURIComponent(bankFilter)}&type=ALL&q=${encodeURIComponent(submittedQ)}&page=${next}&limit=50`, { cache: "no-store" });
       if(seq!==detailSeq.current)return;
       setRows(d.items || []);
       setMeta(d.meta || { page: next, pages: 1, total: 0 });
@@ -263,7 +267,7 @@ export default function BankTransactionPage({ statementPage = false }) {
       setSelected([]);
     } catch (e) {if(seq===detailSeq.current){setError(apiErrorText(e));setRows([]);}}
     finally {if(seq===detailSeq.current)setDetailBusy(false);}
-  },[bankFilter,openMonth,fy,typeFilter,submittedQ]);
+  },[bankFilter,openMonth,fy,submittedQ]);
   const loadSummary = useCallback(async () => {
     if(!bankFilter)return;
     const seq=++summarySeq.current;
@@ -273,7 +277,7 @@ export default function BankTransactionPage({ statementPage = false }) {
       const {fromDate,toDate}=monthBounds(fy,"ALL");
       // The month headers are always the true FY account totals.
       // Type and search filters apply only to the expanded transactions.
-      const d=await api(`/banks/transactions?financialYear=${encodeURIComponent(fy)}&fromDate=${fromDate}&toDate=${toDate}&bankAccountId=${encodeURIComponent(bankFilter)}&type=ALL&q=&page=1&limit=10&groupByMonth=1`);
+      const d=await api(`/banks/transactions?financialYear=${encodeURIComponent(fy)}&fromDate=${fromDate}&toDate=${toDate}&bankAccountId=${encodeURIComponent(bankFilter)}&type=ALL&q=&page=1&limit=10&groupByMonth=1`, { cache: "no-store" });
       if(seq!==summarySeq.current)return;
       setMonthSummaries(d.monthlySummaries||[]);
       setTotals(d.totals||{debit:0,credit:0,possiblyTruncated:false});
@@ -615,19 +619,6 @@ Reason:`);
     ? Math.abs(Number(activeBank.fyOpeningBalance ?? activeBank.openingBalance ?? 0)) *
       ((activeBank.fyOpeningBalanceType ?? activeBank.openingBalanceType) === "DR" ? -1 : 1)
     : 0;
-  const rebuildBankBalances = async () => {
-    if (!bankFilter) return setError("Select a bank account first");
-    if (!window.confirm(`Recalculate all BANK running balances for FY ${fy} from stored transactions? This does not change journals.`)) return;
-    setBusy(true); setError(""); setMsg("");
-    try {
-      const result = await api('/banks/transactions/rebuild-running', {
-        method: 'POST', body: JSON.stringify({financialYear:fy,bankAccountId:bankFilter}),
-      });
-      setMsg(`Rebuilt ${result.updated || 0} BANK running balances from Debit/Credit movements.`);
-      await refreshBooks();
-    } catch(e) {setError(e.message || 'Unable to rebuild balances');}
-    finally {setBusy(false);}
-  };
   const downloadStatement = async (format, printWindow) => {
     if (!bankFilter) return setError("Choose one bank account first");
     setError("");
@@ -640,7 +631,7 @@ Reason:`);
         if (p > 100) throw new Error("Export exceeds 20,000 transactions");
         const { fromDate, toDate } = monthBounds(fy, "ALL");
         const d = await api(
-          `/banks/transactions?financialYear=${encodeURIComponent(fy)}&fromDate=${fromDate}&toDate=${toDate}&bankAccountId=${encodeURIComponent(bankFilter)}&type=${encodeURIComponent(typeFilter)}&q=${encodeURIComponent(q)}&page=${p}&limit=${limit}`,
+          `/banks/transactions?financialYear=${encodeURIComponent(fy)}&fromDate=${fromDate}&toDate=${toDate}&bankAccountId=${encodeURIComponent(bankFilter)}&type=ALL&q=${encodeURIComponent(q)}&page=${p}&limit=${limit}`,
         );
         all.push(...(d.items || []));
         totalPages = Math.max(1,Number(d.meta?.pages||1));
@@ -717,27 +708,14 @@ Reason:`);
       key: "matchedPartyName",
       label: "Party", headerContent: inline.header("party", "Party"),
       render: (r) => {
-        const display = (() => {
-        const ref = String(r.matchedPartyGlobalId || "");
-        if (!ref) return <span className="suspenseText">Suspense Account</span>;
-        if (ref.startsWith("USER:"))
-          return (
-            <EditMasterLink to="/dms/users" id={ref.slice(5)} resource="user">
-              {r.partyNameDisplay || r.matchedPartyName || "—"}
-            </EditMasterLink>
-          );
-        if (ref.startsWith("BANK:"))
-          return (
-            <span>
-              {r.partyNameDisplay || r.matchedPartyName || "Bank Account"}
-            </span>
-          );
-        return (
-          <EditMasterLink to="/dms/customers" id={ref} resource="customer">
-            {r.partyNameDisplay || r.matchedPartyName || "—"}
-          </EditMasterLink>
-        );
-        })();
+        // This is a transaction editor, not a link to the Customer/User master.
+        // EditMasterLink opened a browser popup on ordinary Party clicks.
+        // Keep the rendered value inert; the inline dropdown is the only editor.
+        const ref = String(r.matchedPartyGlobalId || "").trim();
+        const name = ref
+          ? (r.partyNameDisplay || r.matchedPartyName || "—")
+          : "Suspense Account";
+        const display = <span className={ref ? "" : "suspenseText"}>{name}</span>;
         return inline.cell(r, "party", display);
       },
     },
@@ -763,22 +741,6 @@ Reason:`);
       render: (r) => bankBalance(r.runningBalance),
     },
     {
-      key: "edit", label: "Edit", width: 76,
-      render: (r) => {
-        if(superadmin)return <button type="button" className="btn ghost" disabled={inline.editing||inline.loading}
-          aria-label={`Edit ${r.transactionId}`} title="Edit displayed BANK rows" onClick={inline.beginAll}><Pencil size={15}/></button>;
-        // Source-of-truth edits are supported for direct posted DMS vouchers.
-        // A submitted bank-statement row is not a direct voucher: changing it
-        // without reversing its imported journal would corrupt reconciliation.
-        const source=String(r._listId||"");
-        const match=/^(RCT|PAY):(.+)$/.exec(source);
-        if(!match || r._directVoucherEditable === false) return <span title="Imported statements, OTP receipts and contra entries must be corrected in their source workflow">—</span>;
-        const kind=match[1]==="RCT"?"receipts":"payments";
-        if(!mayEditPostedVoucher(user,kind,"bank"))return <span title="Edit Posted Voucher permission is not assigned">—</span>;
-        return <button type="button" className="btn ghost" aria-label={`Edit ${r.transactionId}`} title="Edit posted voucher" onClick={()=>navigate(`/dms/transactions/edit/${kind}/${encodeURIComponent(match[2])}?fy=${encodeURIComponent(fy)}&back=bank`)}><Pencil size={15}/></button>;
-      },
-    },
-    {
       key: "delete", label: "Delete", width: 72,
       render: (r) => {
         if(superadmin)return <button type="button" className="btn ghost danger transactionBulkDeleteIcon"
@@ -797,12 +759,12 @@ Reason:`);
 
   return (
     <>
-      {msg && <div className="resultBanner good">{msg}</div>}
-      {error && <div className="resultBanner bad">{error}</div>}
+      {statementPage && msg && <div className="resultBanner good" role="status">{msg}</div>}
+      {statementPage && error && <div className="resultBanner bad" role="alert">{error}</div>}
 
       {!statementPage && (
-        <section className="panel transactionLedgerPanel">
-          <div className="toolbar financeUnifiedToolbar transactionSingleToolbar">
+        <section className="panel transactionLedgerPanel bankTransactionPage">
+          <div className="toolbar financeUnifiedToolbar transactionSingleToolbar bankMainToolbar">
             <select
               value={fy}
               onChange={(e) => {
@@ -828,14 +790,6 @@ Reason:`);
                 </option>
               ))}
             </select>
-            <select
-              value={typeFilter}
-              onChange={(e) => setTypeFilter(e.target.value)}
-            >
-              <option>ALL</option>
-              <option>RECEIPT</option>
-              <option>PAYMENT</option>
-            </select>
             <div className="searchBox">
               <Search size={15} />
               <input
@@ -845,12 +799,6 @@ Reason:`);
                 placeholder="Party, remarks, mode, voucher…"
               />
             </div>
-            <button className="btn ghost" onClick={() => {setSubmittedQ(q);refreshBooks();}}>
-              <RefreshCw size={15} />
-              Refresh
-            </button>
-            {(["MASTER","SUPERADMIN","COMPANY_ADMIN","DMS_ADMIN","ADMIN","ADMINISTRATOR"].includes(String(user?.role||"").toUpperCase())) &&
-              <button className="btn ghost" disabled={busy || !bankFilter} onClick={rebuildBankBalances} title="Recalculate historical bank balances, including balances saved by older versions">Rebuild Running Balances</button>}
             <select
               aria-label="Download Bank Transactions"
               value=""
@@ -871,23 +819,33 @@ Reason:`);
               <option value="print">Print</option>
               <option value="template">Template</option>
             </select>
-            <button className="btn ghost" onClick={openUpload}>
-              <Upload size={15} />
-              Bulk Upload Statement
+            <button type="button" className="btn ghost bankToolbarIcon" onClick={openUpload}
+              title="Bulk Upload Statement" aria-label="Bulk Upload Statement">
+              <Upload size={17} />
             </button>
-            <button
-              className="btn primary"
+            <button type="button" className="btn primary bankToolbarIcon"
               onClick={() => navigate("/dms/banking/add")}
-            >
-              <span>+</span> Add Transaction
+              title="Add Transaction" aria-label="Add Transaction">
+              <Plus size={18} />
             </button>
-            <button className="btn ghost" onClick={() => navigate("/dms/transactions/contra")}>Cash / Bank Contra</button>
-            {!inline.editing ? <button type="button" className="btn ghost" disabled={inline.loading || detailBusy || !rows.length}
-              onClick={inline.begin} title="Click the Date, Party, Remarks, Debit or Credit headings to select columns, then Edit">{inline.loading ? "Loading…" : `Edit Columns${inline.selectedColumns.length ? ` (${inline.selectedColumns.length})` : ''}`}</button>
-              : <>
-                <button type="button" className="btn primary" disabled={inline.loading} onClick={inline.save}>Save All Changes{inline.changedCount ? ` (${inline.changedCount})` : ''}</button>
-                <button type="button" className="btn ghost" disabled={inline.loading} onClick={inline.cancel}>Cancel Editing</button>
-              </>}
+            {!inline.editing && <button type="button" className="btn ghost bankToolbarIcon"
+              disabled={inline.loading || !rows.length}
+              onClick={() => inline.selectedColumns.length ? inline.begin() : inline.beginAll()}
+              title="Edit selected column(s) in the expanded month; select column headings to limit editing"
+              aria-label="Edit bank transaction rows">
+              <Pencil size={16} />
+            </button>}
+            {inline.editing && <>
+              <button type="button" className="btn primary" disabled={inline.loading} onClick={inline.save}>Save All Changes{inline.changedCount ? ` (${inline.changedCount})` : ''}</button>
+              <button type="button" className="btn ghost" disabled={inline.loading} onClick={inline.cancel}>Cancel Editing</button>
+            </>}
+            <div className="bankColumnEditorSlot" data-bank-column-editor-anchor="true" aria-label="Choose bank transaction columns" />
+            <div className="bankToolbarSummary" aria-label="Bank account totals for the financial year">
+              <span className="bankSummaryItem">Opening <strong>{bankBalance(bankOpening)}</strong></span>
+              <span className="bankSummaryItem">Debit <strong>{money(totals.debit)}</strong></span>
+              <span className="bankSummaryItem">Credit <strong>{money(totals.credit)}</strong></span>
+              <span className="bankSummaryItem bankSummaryAccount">A/c <strong>{activeBank?.accountNumber || "—"}</strong></span>
+            </div>
             {(user?.role === "MASTER" || (user?.permissions || []).includes("*") || (user?.permissions || []).includes("dms.finance_reports.bank_statement.delete")) && <button
               type="button"
               className="btn ghost danger transactionBulkDeleteIcon"
@@ -899,15 +857,9 @@ Reason:`);
               <Trash2 size={16} />
             </button>}
           </div>
-          <small className="bookInlineHelp">{superadmin?'Superadmin: click any column headings or a row Edit icon, edit in the table, then Save All Changes. Corrections are balanced and audited; original imported and statutory records remain preserved.':'Select column headings to edit permitted DMS vouchers. Calculated Running Balance is read-only.'}</small>
-          <div className="cashbookBalanceStrip bankTotalsBar">
-            <span>Bank Opening <strong>{`${money(Math.abs(bankOpening))} ${bankOpening < 0 ? "Cr" : "Dr"}`}</strong></span>
-            <span>Debit Total <strong>{money(totals.debit)}</strong></span>
-            <span>Credit Total <strong>{money(totals.credit)}</strong></span>
-            <span>Account <strong>{activeBank?.accountNumber || "—"}</strong></span>
-            {totals.possiblyTruncated && <small title="Too many rows for the existing bank list limit. Narrow the filters for complete totals.">Totals may be limited to the first 5,000 matching entries.</small>}
-            <div className="bankColumnEditorSlot" data-bank-column-editor-anchor="true" aria-label="Bank columns editor"/>
-          </div>
+          {msg && <div className="resultBanner good bankToolbarNotice" role="status">{msg}</div>}
+          {error && <div className="resultBanner bad bankToolbarNotice" role="alert">{error}</div>}
+          {totals.possiblyTruncated && <small className="bankToolbarNotice bankTotalsWarning" role="note">Totals may be limited to the first 5,000 matching transactions; narrow your selection for complete totals.</small>}
           {monthSummaries.length ? <BookMonthAccordion
             months={monthSummaries}
             openMonth={openMonth}
@@ -937,7 +889,6 @@ Reason:`);
               </div>
             </>}
           /> : <div className="bookMonthEmpty">{summaryBusy?"Loading financial-year months…": bankFilter?"No monthly summary available.":"Select a bank account."}</div>}
-          <div className="bookMonthPager"><span>Showing April–March · Click a month to see its receipts and payments. Search/type filters apply inside expanded months.</span></div>
         </section>
       )}
 

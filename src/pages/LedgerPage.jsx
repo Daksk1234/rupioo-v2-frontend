@@ -1,18 +1,12 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
-  Download,
-  FileText,
-  Mail,
-  Printer,
   RefreshCw,
   Search,
-  Send,
 } from "lucide-react";
-import PageHeader from "../components/PageHeader.jsx";
 import { api, apiBlob, getUser } from "../lib/api.js";
 import { currentFinancialYear, financialYearOptions } from "../lib/financialYear.js";
 import { accessForPath } from "../lib/permissionAccess.js";
-import { currentMonthName, FY_MONTHS, monthBounds } from "../lib/periodFilters.js";
+import { monthBounds } from "../lib/periodFilters.js";
 
 const money = (value) => Number(value || 0).toLocaleString("en-IN", {
   minimumFractionDigits: 2,
@@ -60,11 +54,12 @@ const downloadBlob = async (path, fallbackName) => {
 export default function LedgerPage({ page }) {
   const access = accessForPath(page?.path || "/dms/ledger");
   const [fy, setFy] = useState(currentFinancialYear());
-  const [selectedMonth, setSelectedMonth] = useState(currentMonthName());
   const [options, setOptions] = useState([]);
   const [optionSearch, setOptionSearch] = useState("");
   const [selectedValue, setSelectedValue] = useState("");
-  const [filters, setFilters] = useState(() => monthBounds(currentFinancialYear(), currentMonthName()));
+  const [filters, setFilters] = useState(() => monthBounds(currentFinancialYear(), "ALL"));
+  const [ledgerPage, setLedgerPage] = useState(1);
+  const pageSize = 50;
   const [statement, setStatement] = useState(null);
   const [loading, setLoading] = useState(false);
   const [optionsLoading, setOptionsLoading] = useState(false);
@@ -131,6 +126,7 @@ export default function LedgerPage({ page }) {
       });
       const data = await api(`/reports/ledger/statement?${qs}`);
       setStatement(data);
+      setLedgerPage(1);
     } catch (error) {
       setStatement(null);
       flash(error.message || "Unable to generate ledger", "bad");
@@ -151,7 +147,7 @@ export default function LedgerPage({ page }) {
 
   const onFyChange = (value) => {
     setFy(value);
-    const nextRange = monthBounds(value, selectedMonth);
+    const nextRange = monthBounds(value, "ALL");
     setFilters(nextRange);
     if (selectedValue) loadStatement({ fy: value, filters: nextRange });
   };
@@ -231,6 +227,8 @@ export default function LedgerPage({ page }) {
 
   const summary = statement?.summary || {};
   const rows = statement?.rows || [];
+  const totalPages = Math.max(1, Math.ceil(rows.length / pageSize));
+  const activePage = Math.min(ledgerPage, totalPages);
   const company = statement?.company || {};
   const entity = statement?.entity || {};
 
@@ -238,24 +236,29 @@ export default function LedgerPage({ page }) {
     <>
       <style>{`
         .oldLedgerPanel{padding:16px 18px;}
-        .oldLedgerToolbar{display:flex;align-items:flex-end;gap:10px;flex-wrap:wrap;margin-bottom:14px;}
-        .oldLedgerField{display:flex;flex-direction:column;gap:5px;min-width:150px;font-size:10px;font-weight:800;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;}
-        .oldLedgerField.party{min-width:310px;flex:1 1 360px;}
-        .oldLedgerField input,.oldLedgerField select{height:38px;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--text);padding:0 10px;font:inherit;font-size:12px;font-weight:600;text-transform:none;letter-spacing:0;}
+        .oldLedgerToolbar{display:flex;align-items:flex-end;gap:7px;flex-wrap:wrap;margin-bottom:9px;}
+        .oldLedgerField{display:flex;flex-direction:column;gap:4px;min-width:128px;font-size:10px;font-weight:800;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;}
+        .oldLedgerField.party{min-width:300px;flex:1 1 335px;}
+        .oldLedgerPartyControls{display:flex;align-items:center;gap:5px;min-width:0;}
+        .oldLedgerPartyControls .oldLedgerSearch{flex:0 1 42%;min-width:110px;}
+        .oldLedgerPartyControls>select{flex:1 1 58%;min-width:145px;width:100%;}
+        .oldLedgerField input,.oldLedgerField select{height:35px;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--text);padding:0 10px;font:inherit;font-size:12px;font-weight:600;text-transform:none;letter-spacing:0;}
         .oldLedgerSearch{position:relative;display:flex;align-items:center;}
         .oldLedgerSearch svg{position:absolute;left:10px;width:15px;height:15px;color:var(--muted);}
         .oldLedgerSearch input{width:100%;padding-left:32px;}
         .oldLedgerSelectMeta{font-size:9px;color:var(--muted);font-weight:600;text-transform:none;letter-spacing:0;margin-top:2px;}
-        .oldLedgerTitleRow{display:flex;align-items:center;gap:10px;margin:4px 0 10px;}
-        .oldLedgerTitleRow strong{font-size:16px;}
-        .oldLedgerCount{background:#eef2ff;color:#3730a3;font-weight:800;padding:5px 9px;border-radius:999px;font-size:10px;}
-        .oldLedgerTableWrap{width:100%;overflow:auto;border:1px solid var(--line);border-radius:12px;background:var(--card);}
-        .oldLedgerSummary{display:grid;grid-template-columns:repeat(4,minmax(130px,1fr));gap:8px;margin:0 0 12px}.oldLedgerSummaryCard{border:1px solid var(--line);border-radius:10px;background:var(--card);padding:10px 12px}.oldLedgerSummaryCard span{display:block;font-size:9px;font-weight:800;color:var(--muted);text-transform:uppercase}.oldLedgerSummaryCard strong{display:block;margin-top:3px;font-size:15px}.oldLedgerSummaryCard.outstanding strong{color:#b42318}.oldLedgerTable{width:100%;border-collapse:collapse;min-width:940px;}
-        .oldLedgerTable th{background:#f4f7f6;color:#0f172a;font-weight:800;text-transform:uppercase;font-size:10px;letter-spacing:.03em;border:1px solid #dfe4e8;padding:7px 8px;text-align:center;white-space:nowrap;}
-        .oldLedgerTable td{border:1px solid #e6eaed;padding:7px 8px;font-size:12px;color:var(--text);vertical-align:top;}
-        .oldLedgerTable td:nth-child(1),.oldLedgerTable td:nth-child(3),.oldLedgerTable td:nth-child(4){text-align:center;white-space:nowrap;}
-        .oldLedgerTable td:nth-child(5),.oldLedgerTable td:nth-child(6),.oldLedgerTable td:nth-child(7){text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;}
-        .oldLedgerTable th:nth-child(2),.oldLedgerTable td:nth-child(2){width:42%;}
+        .oldLedgerTableWrap{width:100%;overflow:visible;border:1px solid var(--line);border-radius:12px;background:var(--card);}
+        .oldLedgerTable{width:100%;min-width:0;table-layout:fixed;border-collapse:collapse;}
+        .oldLedgerTable th{background:#f4f7f6;color:#0f172a;font-weight:800;text-transform:uppercase;font-size:9px;letter-spacing:.02em;border:1px solid #dfe4e8;padding:5px 4px;text-align:center;white-space:normal;}
+        .oldLedgerTable td{border:1px solid #e6eaed;padding:3px 5px;font-size:11px;line-height:1.15;color:var(--text);vertical-align:middle;text-align:center;overflow-wrap:anywhere;}
+        .oldLedgerTable td:nth-child(n+5){font-variant-numeric:tabular-nums;}
+        .oldLedgerTable th:nth-child(1){width:11%;}.oldLedgerTable th:nth-child(2){width:32%;}.oldLedgerTable th:nth-child(3){width:14%;}.oldLedgerTable th:nth-child(4){width:13%;}.oldLedgerTable th:nth-child(5),.oldLedgerTable th:nth-child(6){width:9%;}.oldLedgerTable th:nth-child(7){width:12%;}
+        .oldLedgerHiddenPage{display:none;}
+        .oldLedgerColumnsAnchor{display:flex;align-items:center;min-width:125px;}
+        .oldLedgerColumnsAnchor .v2ColumnStudioSlot{padding:0;min-height:0;}
+        .oldLedgerActionSelect{height:38px;border:1px solid var(--line);border-radius:10px;background:var(--card);padding:0 10px;color:var(--text);font-size:12px;font-weight:700;max-width:185px;}
+        .oldLedgerPager{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px;}
+        .oldLedgerPager .btn{min-width:70px;}
         .oldLedgerOpening td,.oldLedgerClosing td,.oldLedgerTotal td{font-weight:800;background:#fafafa;}
         .oldLedgerTotal td{background:#f1f5f9;}
         .oldLedgerVoucher{border:0;background:transparent;padding:0;color:#085bf5;text-decoration:underline;cursor:pointer;font:inherit;font-weight:700;}
@@ -268,6 +271,8 @@ export default function LedgerPage({ page }) {
           .oldLedgerPanel,.oldLedgerPanel *{visibility:visible!important;}
           .oldLedgerPanel{position:absolute;left:0;top:0;width:100%;padding:0!important;border:0!important;box-shadow:none!important;}
           .oldLedgerNoPrint{display:none!important;}
+          .oldLedgerHiddenPage{display:table-row!important;}
+          .oldLedgerPager{display:none!important;}
           .oldLedgerPrintHeader{display:block!important;}
           .oldLedgerTableWrap{overflow:visible;border:0;}
           .oldLedgerTable{min-width:0;font-size:9px;}
@@ -276,18 +281,9 @@ export default function LedgerPage({ page }) {
           .oldLedgerTable tr{page-break-inside:avoid;}
         }
       `}</style>
-      <PageHeader
-        title="Ledger"
-        description="Old DMS-style party and account ledger with opening, closing, FY carry-forward and voucher details."
-        actions={false}
-      />
       {message && <div className={`resultBanner ${messageType === "bad" ? "bad" : "good"}`}>{message}</div>}
       <section className="panel oldLedgerPanel">
         <div className="oldLedgerNoPrint">
-          <div className="oldLedgerTitleRow">
-            <strong>Party Ledger</strong>
-            <span className="oldLedgerCount">{rows.length}</span>
-          </div>
           <div className="oldLedgerToolbar">
             <label className="oldLedgerField">
               Financial Year
@@ -295,15 +291,9 @@ export default function LedgerPage({ page }) {
                 {years.map((year) => <option key={year}>{year}</option>)}
               </select>
             </label>
-            <label className="oldLedgerField">Month
-              <select value={selectedMonth} onChange={(event) => { const month = event.target.value; setSelectedMonth(month); const nextRange = monthBounds(fy, month); setFilters(nextRange); if (selectedValue) loadStatement({ filters: nextRange }); }}>
-                <option value="ALL">Full Financial Year</option>
-                <option value="CUSTOM">Custom Range</option>
-                {FY_MONTHS.map((m) => <option key={m} value={m}>{m}</option>)}
-              </select>
-            </label>
             <label className="oldLedgerField party">
               Party / Account
+              <div className="oldLedgerPartyControls">
               <div className="oldLedgerSearch">
                 <Search />
                 <input
@@ -320,6 +310,7 @@ export default function LedgerPage({ page }) {
                   </option>
                 ))}
               </select>
+              </div>
               {selectedOption && (
                 <span className="oldLedgerSelectMeta">
                   {selectedOption.accountType || "Account"}{selectedOption.email ? ` • ${selectedOption.email}` : ""}
@@ -328,11 +319,11 @@ export default function LedgerPage({ page }) {
             </label>
             <label className="oldLedgerField">
               Start Date
-              <input type="date" value={filters.startDate} onChange={(event) => { setSelectedMonth("CUSTOM"); setFilters((prev) => ({ ...prev, startDate: event.target.value })); }} />
+              <input type="date" value={filters.startDate} onChange={(event) => { setFilters((prev) => ({ ...prev, startDate: event.target.value })); }} />
             </label>
             <label className="oldLedgerField">
               End Date
-              <input type="date" value={filters.endDate} onChange={(event) => { setSelectedMonth("CUSTOM"); setFilters((prev) => ({ ...prev, endDate: event.target.value })); }} />
+              <input type="date" value={filters.endDate} onChange={(event) => { setFilters((prev) => ({ ...prev, endDate: event.target.value })); }} />
             </label>
             <button className="btn primary" onClick={() => loadStatement()} disabled={!selected.entityId || loading}>
               <RefreshCw /> {loading ? "Loading..." : "Apply"}
@@ -340,24 +331,22 @@ export default function LedgerPage({ page }) {
             <button className="btn ghost" onClick={() => loadStatement()} disabled={!selected.entityId || loading}>
               <RefreshCw /> Refresh
             </button>
-            {access.download && (
-              <button className="btn ghost" onClick={exportExcel} disabled={!selected.entityId || loading}>
-                <Download /> Excel
-              </button>
-            )}
-            {access.download && (
-              <button className="btn ghost" onClick={exportPdf} disabled={!selected.entityId || loading}>
-                <FileText /> PDF
-              </button>
-            )}
-            {access.print && (
-              <button className="btn ghost" onClick={() => window.print()} disabled={!selected.entityId}>
-                <Printer /> Print
-              </button>
-            )}
-            <button className="btn primary" onClick={sendMail} disabled={selected.entityType !== "PARTY" || !selected.entityId || sending} title="Email ledger PDF to selected customer/supplier">
-              {sending ? <Send /> : <Mail />} {sending ? "Sending..." : "Send Mail"}
-            </button>
+            <div data-column-studio-anchor="ledger" className="oldLedgerColumnsAnchor" />
+            <select className="oldLedgerActionSelect" aria-label="Export and share ledger" defaultValue="" disabled={!selected.entityId || loading || sending}
+              onChange={(event) => {
+                const action = event.target.value;
+                event.target.value = "";
+                if (action === "excel") exportExcel();
+                if (action === "pdf") exportPdf();
+                if (action === "print") window.print();
+                if (action === "mail") sendMail();
+              }}>
+              <option value="">Export / Share ▾</option>
+              {access.download && <option value="excel">Excel</option>}
+              {access.download && <option value="pdf">PDF</option>}
+              {access.print && <option value="print">Print (Full FY)</option>}
+              <option value="mail" disabled={selected.entityType !== "PARTY"}>Send Mail</option>
+            </select>
           </div>
         </div>
 
@@ -378,12 +367,6 @@ export default function LedgerPage({ page }) {
           <div className="oldLedgerEmpty">No ledger data available.</div>
         ) : (
           <>
-          <div className="oldLedgerSummary oldLedgerNoPrint">
-            <div className="oldLedgerSummaryCard"><span>Opening</span><strong>{money(summary.openingDebit || summary.openingCredit)} {summary.openingDebit ? "DR" : summary.openingCredit ? "CR" : ""}</strong></div>
-            <div className="oldLedgerSummaryCard"><span>Period Debit</span><strong>{money(summary.movementDebit)}</strong></div>
-            <div className="oldLedgerSummaryCard"><span>Period Credit</span><strong>{money(summary.movementCredit)}</strong></div>
-            <div className={`oldLedgerSummaryCard ${entity.accountCode === "SYS_SUNDRY_DEBTORS" && summary.actualClosingType === "DR" ? "outstanding" : ""}`}><span>{entity.accountCode === "SYS_SUNDRY_DEBTORS" ? "Outstanding / Closing" : "Closing"}</span><strong>{money(summary.actualClosingBalance)} {summary.actualClosingType || ""}</strong></div>
-          </div>
           <div className="oldLedgerTableWrap">
             <table className="oldLedgerTable">
               <thead>
@@ -398,7 +381,7 @@ export default function LedgerPage({ page }) {
                 </tr>
               </thead>
               <tbody>
-                <tr className="oldLedgerOpening">
+                <tr className={`oldLedgerOpening ${activePage > 1 ? "oldLedgerHiddenPage" : ""}`}>
                   <td />
                   <td>Opening Balance ({statement.financialYear})</td>
                   <td />
@@ -410,7 +393,7 @@ export default function LedgerPage({ page }) {
                 {rows.map((row, index) => {
                   const canOpenInvoice = row.sourceDocumentType === "SALES_INVOICE" && row.sourceDocumentId;
                   return (
-                    <tr key={row.id || `${row.transactionId}-${index}`}>
+                    <tr key={row.id || `${row.transactionId}-${index}`} className={index < (activePage-1)*pageSize || index >= activePage*pageSize ? "oldLedgerHiddenPage" : ""}>
                       <td>{dateOnly(row.date)}</td>
                       <td>{row.particular || entity.name || ""}</td>
                       <td>{row.voucherType || "-"}</td>
@@ -425,7 +408,7 @@ export default function LedgerPage({ page }) {
                     </tr>
                   );
                 })}
-                <tr className="oldLedgerClosing">
+                <tr className={`oldLedgerClosing ${activePage < totalPages ? "oldLedgerHiddenPage" : ""}`}>
                   <td />
                   <td>Closing Balance</td>
                   <td />
@@ -434,7 +417,7 @@ export default function LedgerPage({ page }) {
                   <td>{summary.showOnCredit ? money(summary.closingDiff) : ""}</td>
                   <td>{money(summary.actualClosingBalance)} {summary.actualClosingType || ""}</td>
                 </tr>
-                <tr className="oldLedgerTotal">
+                <tr className={`oldLedgerTotal ${activePage < totalPages ? "oldLedgerHiddenPage" : ""}`}>
                   <td />
                   <td>Total</td>
                   <td />
@@ -445,6 +428,15 @@ export default function LedgerPage({ page }) {
                 </tr>
               </tbody>
             </table>
+          </div>
+          <div className="oldLedgerPager oldLedgerNoPrint">
+            <span>{rows.length} transactions · Page {activePage} of {totalPages}</span>
+            <div style={{display:"flex",gap:6}}>
+              <button className="btn ghost" onClick={() => setLedgerPage(1)} disabled={activePage === 1}>First</button>
+              <button className="btn ghost" onClick={() => setLedgerPage(page => Math.max(1,page-1))} disabled={activePage === 1}>Previous</button>
+              <button className="btn ghost" onClick={() => setLedgerPage(page => Math.min(totalPages,page+1))} disabled={activePage >= totalPages}>Next</button>
+              <button className="btn ghost" onClick={() => setLedgerPage(totalPages)} disabled={activePage >= totalPages}>Last</button>
+            </div>
           </div>
           </>
         )}

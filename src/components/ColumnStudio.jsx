@@ -127,7 +127,12 @@ export default function ColumnStudio({ routeKey = "" }) {
           // Other pages retain the existing placement above the table.
           const bankAnchor = routeKey === "/dms/banking"
             ? host.querySelector('[data-bank-column-editor-anchor="true"]') : null;
-          if (bankAnchor && table.closest(".transactionLedgerPanel")) bankAnchor.appendChild(slot);
+          const ledgerAnchor = routeKey === "/dms/ledger" && table.matches(".oldLedgerTable")
+            ? host.querySelector('[data-column-studio-anchor="ledger"]') : null;
+          const accountAnchor = routeKey === "/dms/bank-accounts" && table.closest(".bankAccountTable")
+            ? host.querySelector('[data-column-studio-anchor="bank-accounts"]') : null;
+          if (ledgerAnchor || accountAnchor) (ledgerAnchor || accountAnchor).appendChild(slot);
+          else if (bankAnchor && table.closest(".transactionLedgerPanel")) bankAnchor.appendChild(slot);
           else table.parentElement?.insertBefore(slot, table);
           const root = createRoot(slot);
           const saved = load(persistKey);
