@@ -20,6 +20,7 @@ import {
   X,
 } from "lucide-react";
 import DataTable from "../components/DataTable.jsx";
+import GstFetchButton from "../components/GstFetchButton.jsx";
 import SuperadminDetailsPanel from "../components/SuperadminDetailsPanel.jsx";
 import { api } from "../lib/api.js";
 import { bankDetailsFromIfsc, fetchGstCompany, fetchIfscCompany, fetchPincodeCompany, gstCompanyFields, pincodeCompanyFields } from "../lib/companyLookup.js";
@@ -279,7 +280,6 @@ export default function SuperadminPage() {
           ? [{ ...current.stakeholders[0], pan }]
           : current.stakeholders,
     }));
-    if (gstin.length === 15) lookupGst(gstin);
   };
 
   const useAutomaticPassword = () => {
@@ -337,7 +337,7 @@ export default function SuperadminPage() {
       const pin = String(rawAddress.pncd || rawAddress.pincode || "").replace(/\D/g, "").slice(0, 6);
       setForm((current) => ({ ...gstCompanyFields(taxpayer, current), gstin }));
       if (pin) await lookupPincode(pin);
-      notify("GST details fetched successfully");
+      notify("GST details fetched and saved to the Global Customer Registry.");
     } catch (error) {
       notify(error.message, "bad");
     } finally {
@@ -635,15 +635,16 @@ export default function SuperadminPage() {
               </div>
 
               <div className="saFormGrid">
-                <label className="saWideField">
+                <label className="saWideField gstNumberField">
                   <span>GST Number *</span>
-                  <div className="saInlineField">
+                  <div className="gstInputRow gstNumberRow">
                     <input
                       value={form.gstin}
+                      disabled={gstLoading}
                       onChange={(event) => changeGstin(event.target.value)}
                       placeholder="15-character GSTIN"
                     />
-                    {gstLoading && <Loader2 className="spin" size={15} />}
+                    <GstFetchButton gstin={form.gstin} busy={gstLoading} onFetch={lookupGst}/>
                   </div>
                   {form.gstVerified && (
                     <small className="saGoodText">

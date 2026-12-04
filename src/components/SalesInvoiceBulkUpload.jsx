@@ -326,15 +326,14 @@ export default function SalesInvoiceBulkUpload({ warehouses = [], onPosted }) {
                     <label><span>DATE</span><input readOnly value={invoice.date || ""} /></label>
                     <label><span>INVOICE NO</span><input readOnly value={upper(invoice.invoiceNo)} /></label>
                     <label><span>XLS INVOICE TOTAL</span><input readOnly value={money(invoice.expectedTotal)} /></label>
-                    <label><span>BILL DISCOUNT</span><input readOnly value={money(invoice.billDiscount)} /></label>
                     <label><span>OTHER CHARGES</span><input readOnly value={money(invoice.otherCharges)} /></label>
                     <label><span>XLS WAREHOUSE</span><input readOnly value={upper(invoice.warehouseInput || "DEFAULT V2 WAREHOUSE")} /></label>
                     <label><span>REMARKS</span><input readOnly value={upper(invoice.remarks || "")} /></label>
                     {!mappingMode && <><label><span>V2 CALCULATED TOTAL</span><input readOnly value={money(invoice.calculatedTotal)} /></label><label><span>DIFFERENCE</span><input readOnly value={money(invoice.difference)} /></label><label><span>TAXABLE</span><input readOnly value={money(invoice.taxableTotal)} /></label><label><span>GST</span><input readOnly value={money(invoice.taxTotal)} /></label><label><span>ROUND OFF</span><input readOnly value={money(invoice.roundOff)} /></label></>}
                   </div>
-                  <div className="bulkInvoiceItems"><table><thead><tr><th>#</th><th>XLS PRODUCT</th><th>SELECTED V2 PRODUCT</th><th>QNTY</th><th>BASIC SALE PRICE</th><th>DISC %</th><th>GST %</th><th>STOCK</th></tr></thead><tbody>{(invoice.items || []).map((item, itemIndex) => {
+                  <div className="bulkInvoiceItems"><table><thead><tr><th>#</th><th>XLS PRODUCT</th><th>SELECTED V2 PRODUCT</th><th>QNTY</th><th>BASIC SALE PRICE</th><th>GST %</th><th>STOCK</th></tr></thead><tbody>{(invoice.items || []).map((item, itemIndex) => {
                     const selected = selectedProducts.get(String(productMappings[item.productMappingKey] || item.productId || ""));
-                    return <tr key={`${item.rowNo}-${itemIndex}`}><td>{itemIndex + 1}</td><td>{upper(item.productName)}</td><td>{upper(item.matchedProduct || selected?.name || "NOT SELECTED")}</td><td>{item.qty}</td><td>{money(item.basicSalePrice)}</td><td>{Number(item.discountPct || 0).toFixed(2)}%</td><td>{Number(item.gstRate ?? selected?.gstRate ?? 0).toFixed(2)}%</td><td>{item.matched ? Number(item.availableStock || 0) : selected ? Number(selected.stock || 0) : "—"}</td></tr>;
+                    return <tr key={`${item.rowNo}-${itemIndex}`}><td>{itemIndex + 1}</td><td>{upper(item.productName)}</td><td>{upper(item.matchedProduct || selected?.name || "NOT SELECTED")}</td><td>{item.qty}</td><td>{money(item.basicSalePrice)}</td><td>{Number(item.gstRate ?? selected?.gstRate ?? 0).toFixed(2)}%</td><td>{item.matched ? Number(item.availableStock || 0) : selected ? Number(selected.stock || 0) : "—"}</td></tr>;
                   })}</tbody></table></div>
                   {!!invoice.warnings?.length && <div className="bulkInvoiceValidation"><b>WARNINGS:</b>{invoice.warnings.map((x, i) => <span key={i}>{upper(x)}</span>)}</div>}
                   {!!invoice.errors?.length && <div className="bulkInvoiceValidation"><b>BLOCKED:</b>{invoice.errors.map((x, i) => <span key={i}>{upper(x)}</span>)}</div>}

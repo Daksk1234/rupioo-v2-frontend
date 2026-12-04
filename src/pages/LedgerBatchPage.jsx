@@ -1,5 +1,7 @@
+import {accountTypeLabel} from "../lib/accountTypeLabel.js";
 import React, {useEffect, useMemo, useRef, useState} from "react";
 import {ArrowLeft, Download, Pencil, Plus, RefreshCw, Save, Trash2, X} from "lucide-react";
+import BulkTools from "../components/BulkTools.jsx";
 import {api, apiBlob} from "../lib/api.js";
 import {currentFinancialYear} from "../lib/financialYear.js";
 import "../ledger-batch.css";
@@ -19,8 +21,10 @@ const fiscalYears = () => {
   return Array.from({length: 11}, (_, i) => {const y = year + 3 - i; return `${y}-${String((y + 1) % 100).padStart(2, "0")}`;});
 };
 
-export default function LedgerBatchPage({accountHeads = [], onBack, onSaved, onEdit, onDelete}) {
+export default function LedgerBatchPage({initialRows = [],accountHeads = [], onBack, onSaved, onEdit, onDelete}) {
   const nextId = useRef(0);
+  const uploadInput=useRef(null);
+  const [selected,setSelected]=useState([]),[editingLedger,setEditingLedger]=useState(null);
   const [rows, setRows] = useState([newRow("0")]);
   const [existing, setExisting] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -50,6 +54,15 @@ export default function LedgerBatchPage({accountHeads = [], onBack, onSaved, onE
     finally {setLoading(false);}
   };
   useEffect(() => {load();}, []);
+  useEffect(()=>{if(initialRows.length)setRows(initialRows.map(row=>newRow(String(++nextId.current),row)))},[initialRows]);
+  const downloadTemplate=()=>{
+    const labels=["Main Account","Sub-account","Sub-subaccount","Ledger/Party Name","Opening Balance","Opening Type","Financial Year"];
+    const csv=labels.map(x=>'"'+x+'"').join(",")+"\n";
+    const url=URL.createObjectURL(new Blob(["\uFEFF"+csv],{type:"text/csv;charset=utf-8"})),a=document.createElement("a");a.href=url;a.download="ledger-accounts-template.csv";a.click();setTimeout(()=>URL.revokeObjectURL(url),500);
+  };
+  const uploadTemplate=async file=>{if(!file)return;setLoading(true);try{const fd=new FormData();fd.append("file",file);const d=await api("/access/users/ledger-template-preview",{method:"POST",body:fd});if(d.rows?.length)setRows(d.rows.map(r=>newRow(String(++nextId.current),r)));setError((d.errors||[]).map(e=>"Row "+e.row+": "+e.error).join("; "));setMessage((d.rows?.length||0)+" ledger rows ready for review")}catch(e){setError(e.message)}finally{setLoading(false);uploadInput.current.value=""}};
+  const saveLedger=async()=>{if(!editingLedger)return;setSaving(true);try{await api(`/access/users/${idOf(editingLedger)}`,{method:"PUT",body:JSON.stringify({name:editingLedger.name,openingBalance:Number(editingLedger.openingBalance||0),openingBalanceType:editingLedger.openingBalanceType,openingFinancialYear:editingLedger.openingFinancialYear})});setEditingLedger(null);await load();await onSaved?.();setMessage("Ledger updated")}catch(e){setError(e.message)}finally{setSaving(false)}};
+
 
   const ancestors = item => {
     const list = [], seen = new Set();
@@ -65,7 +78,7 @@ export default function LedgerBatchPage({accountHeads = [], onBack, onSaved, onE
     // For legacy records with three grouping levels, display the final two
     // groups in the third column rather than losing part of their path.
     return {
-      main: typeNames.get(item.tallyAccountTypeCode) || item.tallyAccountTypeName || item.tallyAccountTypeCode || "—",
+      main: accountTypeLabel(item.tallyAccountTypeName || item.tallyAccountTypeCode,mainOptions) || "\u2014",
       mainCode: item.tallyAccountTypeCode,
       sub: groups[0]?.name || "",
       subsub: groups.slice(1).map(x => x.name).join(" › "),
@@ -79,7 +92,7 @@ export default function LedgerBatchPage({accountHeads = [], onBack, onSaved, onE
     for (const item of existing) {
       const path = []; const visited = new Set(); let cursor = item;
       while (cursor && !visited.has(idOf(cursor))) {visited.add(idOf(cursor)); path.unshift(cursor.name); cursor = byId.get(idOf(cursor.parentLedgerAccountId));}
-      paths.set(idOf(item), `${typeNames.get(item.tallyAccountTypeCode) || item.tallyAccountTypeCode} > ${path.join(" > ")}`);
+      paths.set(idOf(item), `${accountTypeLabel(item.tallyAccountTypeCode,mainOptions)} > ${path.join(" > ")}`);
     }
     return [...existing].sort((a,b) => (paths.get(idOf(a)) || "").localeCompare(paths.get(idOf(b)) || "", "en", {sensitivity:"base"}));
   }, [existing, byId, typeNames]);
@@ -155,7 +168,7 @@ export default function LedgerBatchPage({accountHeads = [], onBack, onSaved, onE
         }
       }
       if (!staged.length) throw new Error("Nothing new to save: add a Ledger name or enter a new subaccount");
-      if (staged.length > 200) throw new Error("Maximum 200 new groups and ledgers per save. Split the rows into smaller batches.");
+      if (staged.length > 2000) throw new Error("Maximum 2000 new groups and ledgers per save. Split the rows into smaller batches.");
       // All checks run before creating any records. The backend also validates
       // the parent path and duplicate sibling names before inserting.
       setSaving(true);
@@ -201,16 +214,18 @@ export default function LedgerBatchPage({accountHeads = [], onBack, onSaved, onE
       <button className="btn ghost" disabled={loading} onClick={load}><RefreshCw size={15}/></button>
       <select aria-label="Report financial year" value={reportFy} onChange={e=>setReportFy(e.target.value)}>{fiscalYears().map(x=><option key={x} value={x}>{x}</option>)}</select>
       <button className="btn ghost" onClick={downloadReport} disabled={downloading}><Download size={15}/>{downloading ? "Preparing..." : "Excel Report"}</button>
+      <button className="btn ghost" onClick={downloadTemplate}><Download size={15}/>Template</button><button className="btn ghost" disabled={loading} onClick={()=>uploadInput.current?.click()}>Bulk Upload</button><input ref={uploadInput} hidden type="file" accept=".csv,.xlsx,.xls" onChange={e=>uploadTemplate(e.target.files?.[0])}/>
       <button className="btn ghost" onClick={addRow}><Plus size={15}/> Add More Row</button>
       <button className="btn primary" onClick={save} disabled={saving || loading}><Save size={15}/>{saving ? "Saving..." : `Save All (${rows.length})`}</button>
     </div>
+    <BulkTools endpoint="/access/users" extraBody={{kind:"ledgers"}} fields={[]} editFields={[{key:"openingBalance",label:"Opening Balance",type:"number"},{key:"openingBalanceType",label:"Opening Type",type:"select",options:["DR","CR"]},{key:"openingFinancialYear",label:"Financial Year"}]} allowUpload={false} selectedIds={selected} onClear={()=>setSelected([])} onDone={load}/>
     {error && <div className="resultBanner bad" role="alert">{error}</div>}
     {message && <div className="resultBanner good" role="status">{message}</div>}
     <section className="panel ledgerEntryPanel">
       <div className="ledgerWideTable"><table className="ledgerEntryTable ledgerFourColumnTable">
-        <thead><tr><th>Main Account</th><th>Sub Account</th><th>Sub-sub Account</th><th>Ledger / Party Name</th><th>Edit</th><th>Delete</th></tr></thead>
+        <thead><tr><th><input type="checkbox" aria-label="Select visible accounts" checked={visible.length>0&&visible.every(r=>selected.includes(idOf(r)))} onChange={e=>setSelected(e.target.checked?visible.map(idOf):[])}/></th><th>Main Account</th><th>Sub Account</th><th>Sub-sub Account</th><th>Ledger / Party Name</th><th>Edit</th><th>Delete</th></tr></thead>
         <tbody>
-          {rows.map((r,i)=><tr key={r.key} className="ledgerPendingRow">
+          {rows.map((r,i)=><tr key={r.key} className="ledgerPendingRow"><td>New</td>
             <td><select aria-label={`Main Account row ${i+1}`} value={r.main} onChange={e=>patch(r.key,{main:e.target.value,sub:"",subsub:""})}><option value="">Select Main Account</option>{mainOptions.map(x=><option key={x.systemCode} value={x.systemCode}>{x.name}</option>)}</select></td>
             <td><input aria-label={`Sub Account row ${i+1}`} list={`ledger-sub-${r.key}`} value={r.sub} onChange={e=>patch(r.key,{sub:e.target.value,subsub:""})} placeholder="Select or type new..."/><datalist id={`ledger-sub-${r.key}`}>
               {[...new Set([...level1(r).map(x=>x.name),...rows.filter(x=>x.main===r.main&&clean(x.sub)).map(x=>clean(x.sub))])].map((name,j)=><option key={`${name}-${j}`} value={name}/>)}</datalist></td>
@@ -220,20 +235,17 @@ export default function LedgerBatchPage({accountHeads = [], onBack, onSaved, onE
               <details className="ledgerOpeningDetails"><summary>Opening balance (optional)</summary><div><select aria-label={`Opening FY row ${i+1}`} value={r.openingFinancialYear} onChange={e=>patch(r.key,{openingFinancialYear:e.target.value})}>{fiscalYears().map(x=><option key={x}>{x}</option>)}</select><input type="number" min="0" step=".01" aria-label={`Opening amount row ${i+1}`} value={r.openingBalance} onChange={e=>patch(r.key,{openingBalance:e.target.value})}/><select aria-label={`Opening DR or CR row ${i+1}`} value={r.openingBalanceType} onChange={e=>patch(r.key,{openingBalanceType:e.target.value})}><option>DR</option><option>CR</option></select></div></details></div></td>
             <td><span className="ledgerPendingLabel">New</span></td><td><button className="ledgerIconButton" onClick={()=>removeRow(r.key)} title="Remove unsaved row" aria-label={`Remove row ${i+1}`}><X size={15}/></button></td>
           </tr>)}
-          {visible.map(item=>{const r=fullRow(item);return <tr key={idOf(item)} className="ledgerSavedRow">
-            <td>{r.main}</td><td>{r.sub || "—"}</td><td>{r.subsub || "—"}</td><td>{r.ledger ? <strong>{r.ledger}</strong> : <span className="ledgerGroupLabel">Account heading</span>}</td>
-            <td><button className="ledgerIconButton" title={r.isGroup ? "Rename subaccount" : "Edit ledger"} aria-label={`Edit ${item.name}`} onClick={()=>{if(r.isGroup){setEditingGroup(item);setEditingName(item.name);}else onEdit?.(item);}}><Pencil size={16}/></button></td>
-            <td><button className="ledgerIconButton" title="Delete account (only if unused)" aria-label={`Delete ${item.name}`} onClick={async()=>{const result=await onDelete?.(item);if(result?.error)setError(result.error);if(result?.deleted)await load();}}><Trash2 size={16}/></button></td>
-          </tr>;})}
-          {!visible.length && <tr><td colSpan={6}>No saved accounts match this filter</td></tr>}
+          {visible.map(item=>{const r=fullRow(item),editing=idOf(editingLedger)===idOf(item),groupEditing=idOf(editingGroup)===idOf(item);return <tr key={idOf(item)} className="ledgerSavedRow">
+            <td><input type="checkbox" aria-label={`Select ${item.name}`} checked={selected.includes(idOf(item))} onChange={()=>setSelected(s=>s.includes(idOf(item))?s.filter(x=>x!==idOf(item)):[...s,idOf(item)])}/></td>
+            <td>{r.main}</td><td>{groupEditing&&r.level===1?<input value={editingName} onChange={e=>setEditingName(e.target.value)}/>:r.sub||"?"}</td><td>{groupEditing&&r.level>1?<input value={editingName} onChange={e=>setEditingName(e.target.value)}/>:r.subsub||"?"}</td>
+            <td>{editing?<div><input aria-label="Ledger name" value={editingLedger.name} onChange={e=>setEditingLedger(x=>({...x,name:e.target.value}))}/><input type="number" min="0" aria-label="Opening balance" value={editingLedger.openingBalance??0} onChange={e=>setEditingLedger(x=>({...x,openingBalance:e.target.value}))}/><select aria-label="Opening type" value={editingLedger.openingBalanceType||"DR"} onChange={e=>setEditingLedger(x=>({...x,openingBalanceType:e.target.value}))}><option>DR</option><option>CR</option></select><select aria-label="Financial year" value={editingLedger.openingFinancialYear||currentFY} onChange={e=>setEditingLedger(x=>({...x,openingFinancialYear:e.target.value}))}>{fiscalYears().map(fy=><option key={fy}>{fy}</option>)}</select></div>:<button className="linkButton" onClick={()=>{if(r.isGroup){setEditingGroup(item);setEditingName(item.name)}else setEditingLedger({...item})}}>{r.ledger||item.name}</button>}</td>
+            <td>{editing||groupEditing?<><button className="btn primary" disabled={saving} onClick={groupEditing?updateGroup:saveLedger}>Save</button><button className="btn ghost" onClick={()=>{setEditingLedger(null);setEditingGroup(null)}}>Cancel</button></>:<button className="ledgerIconButton" aria-label={`Edit ${item.name}`} onClick={()=>{if(r.isGroup){setEditingGroup(item);setEditingName(item.name)}else setEditingLedger({...item})}}><Pencil size={16}/></button>}</td>
+            <td><button className="ledgerIconButton" title="Deactivate account" onClick={async()=>{const result=await onDelete?.(item);if(result?.error)setError(result.error);if(result?.deleted)await load()}}><Trash2 size={16}/></button></td>
+          </tr>})}
+          {!visible.length && <tr><td colSpan={7}>No saved accounts match this filter</td></tr>}
         </tbody></table></div>
       <div className="ledgerEntryActions"><small>One row per account path. Existing headings can be selected again; new names are created on Save All. Only Ledger/Party accounts receive accounting entries. Select the exact ledger when posting a payment or receipt.</small><button className="btn ghost" onClick={addRow}><Plus size={15}/> Add More Row</button></div>
     </section>
-    {editingGroup && <div className="ledgerEditOverlay" role="dialog" aria-modal="true" aria-label="Edit subaccount"><div className="ledgerEditCard">
-      <div className="ledgerEditHeading">Rename Account Heading<button className="ledgerIconButton" onClick={()=>setEditingGroup(null)} aria-label="Close"><X size={16}/></button></div>
-      <label>Subaccount name<input autoFocus maxLength={160} value={editingName} onChange={e=>setEditingName(e.target.value)}/></label>
-      <small>Renaming this heading updates its displayed path for all child ledgers. It does not change transactions or balances.</small>
-      <div className="ledgerEditActions"><button className="btn ghost" onClick={()=>setEditingGroup(null)}>Cancel</button><button className="btn primary" disabled={saving} onClick={updateGroup}>Save</button></div>
-    </div></div>}
+
   </div>;
 }

@@ -1,4 +1,11 @@
 .salesInvoiceLayout { width: 100%; min-width: 0; }
+.layoutDimension {display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:12px;border:1px solid #dfe5ef;border-radius:10px;background:var(--surface,#fff)}
+.layoutDimension b {grid-column:1/-1;font-size:12px}
+.layoutDimension label {font-size:11px;display:grid;gap:5px}
+.formLayoutControls {width:100%;min-width:0}
+.oldDmsInvoiceComposer>.formLayoutControls .siLayoutToolbar {margin:0 0 12px}
+.gradeFormLayout.siCustomFields .formGrid {display:flex;flex-wrap:wrap}
+.gradeFormLayout.siCustomFields [data-invoice-field] {flex:0 0 min(100%,var(--si-field-width,220px));width:min(100%,var(--si-field-width,220px));max-width:100%;min-width:0}
 .siLayoutToolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 10px 0; }
 .siLayoutToolbar > span { font-size: 12px; color: #526176; }
 .siLayoutEditor { border: 1px solid #d9dfed; border-radius: 12px; background: #f8faff; padding: 16px; margin-bottom: 14px; }
@@ -50,10 +57,8 @@
 .salesInvoiceLayout .salesInvoiceFullWidth [data-invoice-field="netQty"] { --si-field-width: var(--si-netQty, 140px); }
 .salesInvoiceLayout .salesInvoiceFullWidth [data-invoice-field="unit"] { --si-field-width: var(--si-unit, 140px); }
 .salesInvoiceLayout .salesInvoiceFullWidth [data-invoice-field="mrp"] { --si-field-width: var(--si-mrp, 140px); }
-.salesInvoiceLayout .salesInvoiceFullWidth [data-invoice-field="grade"] { --si-field-width: var(--si-grade, 140px); }
 .salesInvoiceLayout .salesInvoiceFullWidth [data-invoice-field="sale"] { --si-field-width: var(--si-sale, 140px); }
 .salesInvoiceLayout .salesInvoiceFullWidth [data-invoice-field="basic"] { --si-field-width: var(--si-basic, 140px); }
-.salesInvoiceLayout .salesInvoiceFullWidth [data-invoice-field="discount"] { --si-field-width: var(--si-discount, 140px); }
 .salesInvoiceLayout .salesInvoiceFullWidth [data-invoice-field="gst"] { --si-field-width: var(--si-gst, 140px); }
 .salesInvoiceLayout .salesInvoiceFullWidth [data-invoice-field="total"] { --si-field-width: var(--si-total, 140px); }
 .salesInvoiceLayout .salesInvoiceFullWidth [data-invoice-field="gstType"] { --si-field-width: var(--si-gstType, 140px); }
@@ -78,3 +83,19 @@
 .salesInvoiceLayout .salesInvoiceFullWidth [data-invoice-field="miscellaneous"] { --si-field-width: var(--si-miscellaneous, 140px); }
 .salesInvoiceLayout .salesInvoiceFullWidth [data-invoice-field="landedPercent"] { --si-field-width: var(--si-landedPercent, 140px); }
 .salesInvoiceLayout .salesInvoiceFullWidth [data-invoice-field="landedTotal"] { --si-field-width: var(--si-landedTotal, 140px); }
+
+.salesInvoiceLayout .salesInvoiceFullWidth [data-invoice-field="grade"] { --si-field-width: var(--si-grade, 140px); }
+
+.salesInvoiceFullWidth .invoiceChargeOptions {display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;flex:0 1 auto;width:auto;padding:0}
+.salesInvoiceFullWidth .invoiceChargeOptions>label {display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12px;font-weight:600;white-space:nowrap}
+.salesInvoiceFullWidth.oldDmsInvoiceComposer .invoiceChargeOptions input[type="checkbox"] {width:16px!important;height:16px!important;min-width:16px!important;min-height:16px!important;padding:0!important;border-radius:3px!important;margin:0;flex:none;accent-color:var(--ui-accent,#6264ed);cursor:pointer}
+
+/* Keep the sales Charges heading, tick boxes and selector compact on one row. */
+.salesInvoiceLayout .salesInvoiceFullWidth .invoiceChargesBox {width:min(var(--si-adjustBox,100%),760px)!important;max-width:100%;box-sizing:border-box}
+.salesInvoiceFullWidth .invoiceChargesBox.oldDmsAdjustmentOneRow {gap:8px!important;padding:8px!important}
+.salesInvoiceFullWidth .invoiceChargesBox .oldDmsAdjustTitle {width:auto;align-self:center}
+.salesInvoiceFullWidth .invoiceChargesBox .oldDmsAdjustmentInline {flex:1 1 160px!important;width:auto!important;min-width:140px!important;max-width:210px}
+
+.salesInvoiceFullWidth .invoiceChargeItems {display:flex;flex-wrap:wrap;flex:1 1 100%;gap:6px}
+.salesInvoiceFullWidth .invoiceChargeItems>span {display:inline-flex;align-items:center;gap:8px;padding:3px 6px;border:1px solid #dfe3eb;border-radius:6px;background:#fff;font-size:11px}
+.salesInvoiceFullWidth .invoiceChargeItems button {display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0}

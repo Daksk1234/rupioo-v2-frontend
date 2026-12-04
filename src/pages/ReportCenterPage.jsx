@@ -1,11 +1,12 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState, lazy, Suspense } from "react";
+import PageLoading from "../components/PageLoading.jsx";
 import { useLocation } from "react-router-dom";
 import PageHeader from "../components/PageHeader.jsx";
-import GstReportsPage from "./GstReportsPage.jsx";
-import SalesReportsPage from "./SalesReportsPage.jsx";
-import PurchaseReportsPage from "./PurchaseReportsPage.jsx";
-import StockReportsPage from "./StockReportsPage.jsx";
-import FinanceReportsPage from "./FinanceReportsPage.jsx";
+const GstReportsPage = lazy(() => import("./GstReportsPage.jsx"));
+const SalesReportsPage = lazy(() => import("./SalesReportsPage.jsx"));
+const PurchaseReportsPage = lazy(() => import("./PurchaseReportsPage.jsx"));
+const StockReportsPage = lazy(() => import("./StockReportsPage.jsx"));
+const FinanceReportsPage = lazy(() => import("./FinanceReportsPage.jsx"));
 
 const GROUPS = [
   {
@@ -185,7 +186,7 @@ export default function ReportCenterPage() {
           ))}
         </div>
 
-        <div className="simpleReportBody">
+        <div className="simpleReportBody"><Suspense fallback={<PageLoading />}>
           {activeGroup === "GST" && activeReport?.gstReport ? (
             <GstReportsPage
               key={activeReport.gstReport}
@@ -205,7 +206,7 @@ export default function ReportCenterPage() {
               <strong>{activeReport?.label || "SELECT A REPORT"}</strong>
             </div>
           )}
-        </div>
+        </Suspense></div>
       </div>
     </>
   );

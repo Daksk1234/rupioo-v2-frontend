@@ -10,6 +10,7 @@ import {
   X,
 } from "lucide-react";
 import PageHeader from "../components/PageHeader.jsx";
+import BulkTools from "../components/BulkTools.jsx";
 import DataTable from "../components/DataTable.jsx";
 import EditMasterLink from "../components/EditMasterLink.jsx";
 import {
@@ -125,6 +126,7 @@ export default function TransporterPage() {
   const [selectedCity,setSelectedCity]=useState("");
   const [cityBusy,setCityBusy]=useState(false);
   const [saving, setSaving] = useState(false);
+  const [selected,setSelected] = useState([]);
   const [companyBase, setCompanyBase] = useState({ pincode: "", city: "", state: "" });
 
   const load = async (next = page) => {
@@ -229,6 +231,7 @@ export default function TransporterPage() {
         ...current,
         gstin: result.gstin || gstin,
         name: current.name || businessName,
+        address: result.principalAddress || current.address,
       }));
     } catch (e) {
       setMsg(e.message);
@@ -305,6 +308,7 @@ export default function TransporterPage() {
       setCityOptions(d.items||[]);setSelectedCity("");if(!(d.items||[]).length)setMsg("No matching city found in Global PIN Master");
     }catch(e){setMsg(e.message)}finally{setCityBusy(false)}
   };
+  useEffect(()=>{if(cityQuery.trim().length<2){setCityOptions([]);return;}let active=true;const timer=setTimeout(async()=>{try{const d=await api(`/operations/transporters/service-cities?q=${encodeURIComponent(cityQuery.trim())}`);if(active){setCityOptions(d.items||[]);setSelectedCity("");}}catch(e){if(active)setMsg(e.message)}},300);return()=>{active=false;clearTimeout(timer)}},[cityQuery]);
   const addCity=async()=>{
     const option=cityOptions[Number(selectedCity)];if(!option){setMsg("Choose a city from search results");return;}
     setCityBusy(true);setMsg("");
@@ -584,7 +588,8 @@ export default function TransporterPage() {
           <div className="recordCount">{meta.total || 0} transporters</div>
         </div>
 
-        <DataTable rows={rows} columns={columns} />
+        <BulkTools endpoint="/operations/transporters" fields={[{key:"name",label:"Transporter Name",example:"ABC Transport"},{key:"gstin",label:"GST No."},{key:"address",label:"Address"},{key:"contactPerson",label:"Contact Person"},{key:"mobile",label:"Contact No."},{key:"pincodes",label:"Pincode",example:"781001;781002"}]} selectedIds={selected} onClear={()=>setSelected([])} onDone={()=>load(1)} allowEdit={false} templateName="transporters-template.csv"/>
+        <DataTable rows={rows} columns={columns} selectable selectedIds={selected} onToggle={id=>setSelected(s=>s.includes(id)?s.filter(x=>x!==id):[...s,id])} onToggleAll={(checked,ids)=>setSelected(s=>checked?[...new Set([...s,...ids])]:s.filter(x=>!ids.includes(x)))}/>
 
         <div className="paginationBar">
           <span>

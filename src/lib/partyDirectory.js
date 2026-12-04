@@ -1,4 +1,5 @@
 import { api } from "./api.js";
+import {customerGstin} from "./customerGstin.js";
 
 const ALLOWED_PARTY_TYPES = new Set(["DEBITOR", "CREDITOR", "ECOMMERCE", "BUYER", "SUPPLIER"]);
 
@@ -23,10 +24,7 @@ export function partyOptionLabel(row) {
 }
 
 export function partyGstin(row) {
-  const direct = row?.gstin || row?.gstNumber || row?.gstinSnapshot || row?.global?.gstins?.[0]?.value || "";
-  if (direct) return String(direct).toUpperCase();
-  const display = String(row?.displayIdentifier || "").trim().toUpperCase();
-  return /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][0-9A-Z]Z[0-9A-Z]$/.test(display) ? display : "";
+  return customerGstin(row || {});
 }
 
 export async function fetchTransactionParties(limit = 200) {

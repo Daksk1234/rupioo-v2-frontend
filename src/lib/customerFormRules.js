@@ -1,3 +1,4 @@
+import {assertGstinMatch} from "./customerGstin.js";
 const digits = value => String(value || "").replace(/\D/g, "");
 const geoValue = value => value == null || value === "" ? "" : String(value);
 const gstTypeFromApi = value => {
@@ -20,7 +21,6 @@ export const customerFillFields = [
   {key:"bankDetails.accountNumber",label:"Account Number (first bank account)"},
   {key:"bankDetails.accountName",label:"Account Name (first bank account)"},
   {key:"ownerName",label:"Owner Name"}, {key:"ownerMobile",label:"Owner Mobile"},
-  {key:"ownerAadhaar",label:"Aadhaar"}, {key:"ownerPan",label:"Owner PAN"},
   {key:"ownerPincode",label:"Owner Pincode"}, {key:"ownerAddress",label:"Owner Address"},
   {key:"paymentType",label:"Payment Type",options:["CASH","CREDIT"]},
   {key:"creditDays",label:"Credit Period (Days)",type:"number"},
@@ -83,19 +83,25 @@ export function applyCustomerFill(row, key, value, {grades = [], bankFields = {}
   if (key === "gstin") {next.gstApiVerified = false; delete next._gstLookupDone;}
   if (key === "gradeCode") next.gradeDiscountPct = Number(grades.find(grade => grade.code === value)?.discountPct || 0);
   if (["creditDays","creditLimit","graceDays"].includes(key)) next.paymentType = "CREDIT";
+  if (String(next.partyType).toUpperCase() === "CREDITOR") next.salespersonId = "";
   return next;
 }
 export function customerFormFromGst(f, r, gstin) {
+  const selectedGstin = assertGstinMatch(gstin || f.gstin, r.gstin);
+  // A freshly saved provider snapshot replaces old public GST details,
+  // including fields the provider has now cleared. Keep local commercial data.
+  if (r.registrySaved === true) f = {...f,...Object.fromEntries([
+    "legalName","tradeName","ownerName","pan","businessType","firmType","gstStatus","gstRange","eInvoiceStatus","filingFrequency",
+    "address","address2","pincode","area","city","district","state",
+  ].map(key => [key, ""])),registrationType:"UNKNOWN"};
   const principal = r.principalAddressRaw || {};
   const additional = r.additionalAddressRaw || {};
   const p = digits(principal.pncd || f.pincode).slice(0,6);
   return {
         ...f,
-        gstin: r.gstin || gstin,
+        gstin: selectedGstin,
         gstApiVerified: r.source === "GLOBAL_CUSTOMER_REGISTRY" ? r.verified === true : true,
-        email: r.email || f.email,
-        ownerMobile: r.ownerMobile || f.ownerMobile,
-        companyContactNumber: r.companyContactNumber || f.companyContactNumber,
+        partyType: r.partyType || f.partyType,
         pan: r.pan || f.pan || "",
         ownerName: r.ownerName || r.legalName || f.ownerName,
         tradeName: r.businessName || r.tradeName || f.tradeName,

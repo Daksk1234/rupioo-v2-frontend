@@ -1,3 +1,4 @@
+import HsnRateScheduler from "../components/HsnRateScheduler.jsx";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Pencil,
@@ -37,6 +38,7 @@ const masterMap = {
       ...r,
       title: r.description,
       reference: r.code,
+      gstRate:r.gstRate,
       cessRate: Number(r.cessRate || 0),
     }),
   },
@@ -217,9 +219,11 @@ export default function CrudPage({ page }) {
     try {
       setLoading(true);
       const url = edit ? `${endpoint}/${edit._id}` : endpoint;
+      const body=payload(page,form);
+      if(edit&&page.path==="/master/hsn")for(const key of ["gstRate","cgstRate","sgstRate","igstRate","cessRate"])delete body[key];
       await api(url, {
         method: edit ? "PUT" : "POST",
-        body: JSON.stringify(payload(page, form)),
+        body: JSON.stringify(body),
       });
       setMessage(edit ? "Updated successfully" : "Created successfully");
       setShow(false);
@@ -310,6 +314,7 @@ export default function CrudPage({ page }) {
             : () => setFilter((v) => (v ? "" : "ACTIVE"))
         }
       />
+      {page.path==="/master/hsn"&&<HsnRateScheduler onSaved={()=>load(1)}/>}
       {message && (
         <div
           className={`resultBanner ${/success/i.test(message) ? "good" : "bad"}`}
@@ -320,7 +325,7 @@ export default function CrudPage({ page }) {
       <BulkTools
         endpoint={endpoint}
         fields={fields}
-        editFields={bulk.editFields}
+        editFields={page.path==="/master/hsn"?bulk.editFields.filter(field=>!["gstRate","cessRate"].includes(field.key)):bulk.editFields}
         selectedIds={selected}
         allowUpload={bulk.allowUpload}
         allowDelete={bulk.allowDelete}
@@ -366,6 +371,7 @@ export default function CrudPage({ page }) {
               Close
             </button>
           </div>
+          {page.path==="/master/hsn"&&edit&&<p>Use Schedule GST changes above to change rates with an effective date.</p>}
           <div className="formGrid dynamicForm">
             {fields.map((field) => {
               const isWarehouseMain = page.app === "dms" && resourceName(page) === "warehouses" && field.key === "isMainWarehouse";
@@ -373,7 +379,7 @@ export default function CrudPage({ page }) {
               const lockedMain = Boolean(chosenMain);
               return (
                 <Field key={field.key} field={field} value={form[field.key]}
-                  disabled={isWarehouseMain && lockedMain}
+                  disabled={(isWarehouseMain && lockedMain)||(page.path==="/master/hsn"&&Boolean(edit)&&["gstRate","cessRate"].includes(field.key))}
                   onChange={(v) => setForm((x) => ({ ...x, [field.key]: v }))}/>
               );
             })}

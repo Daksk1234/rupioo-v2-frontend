@@ -1,24 +1,26 @@
-import React from "react";
-import { Navigate, Route, Routes, useParams } from "react-router-dom";
-import LoginPage from "./pages/LoginPage.jsx";
-import ForgotPasswordPage from "./pages/ForgotPasswordPage.jsx";
-import ResetPasswordPage from "./pages/ResetPasswordPage.jsx";
-import RegisterSuperadminPage from "./pages/RegisterSuperadminPage.jsx";
-import VendorPortalPage from "./pages/VendorPortalPage.jsx";
+import {productEditorAccess} from "./lib/productNavigation.js";
+import React, { lazy, Suspense } from "react";
+import PageLoading from "./components/PageLoading.jsx";
+import { Navigate, Route, Routes, useParams, useLocation } from "react-router-dom";
+const LoginPage = lazy(() => import("./pages/LoginPage.jsx"));
+const ForgotPasswordPage = lazy(() => import("./pages/ForgotPasswordPage.jsx"));
+const ResetPasswordPage = lazy(() => import("./pages/ResetPasswordPage.jsx"));
+const RegisterSuperadminPage = lazy(() => import("./pages/RegisterSuperadminPage.jsx"));
+const VendorPortalPage = lazy(() => import("./pages/VendorPortalPage.jsx"));
 import AppShell from "./components/AppShell.jsx";
-import ModulePage from "./pages/ModulePage.jsx";
-import TransactionEntryPage from "./pages/TransactionEntryDialog.jsx";
-import CashbookBulkPage from "./pages/CashbookBulkPage.jsx";
-import ContraEntryPage from "./pages/ContraEntryPage.jsx";
-import VoucherEditPage from "./pages/VoucherEditPage.jsx";
-import BankTransactionPage from "./pages/BankTransactionPage.jsx";
-import NoAccessPage from "./pages/NoAccessPage.jsx";
-import SuperadminProfilePage from "./pages/SuperadminProfilePage.jsx";
-import StorageSettings from "./pages/StorageSettings.jsx";
+const ModulePage = lazy(() => import("./pages/ModulePage.jsx"));
+const TransactionEntryPage = lazy(() => import("./pages/TransactionEntryDialog.jsx"));
+const CashbookBulkPage = lazy(() => import("./pages/CashbookBulkPage.jsx"));
+const ContraEntryPage = lazy(() => import("./pages/ContraEntryPage.jsx"));
+const VoucherEditPage = lazy(() => import("./pages/VoucherEditPage.jsx"));
+const BankTransactionPage = lazy(() => import("./pages/BankTransactionPage.jsx"));
+const NoAccessPage = lazy(() => import("./pages/NoAccessPage.jsx"));
+const SuperadminProfilePage = lazy(() => import("./pages/SuperadminProfilePage.jsx"));
+const StorageSettings = lazy(() => import("./pages/StorageSettings.jsx"));
 import { allPages } from "./config/modules.js";
 import { getUser, token } from "./lib/api.js";
 import { mayEditPostedVoucher } from "./lib/voucherEditPermissions.js";
-import ChequeControlAccessNotice from "./pages/ChequeControlAccessNotice.jsx";
+const ChequeControlAccessNotice = lazy(() => import("./pages/ChequeControlAccessNotice.jsx"));
 import { CHEQUE_CONTROL_PATH, canDiscoverChequeControl, hasChequeControlView } from "./lib/chequeControlNavigation.js";
 
 
@@ -43,9 +45,11 @@ function homePath() {
 }
 
 function Protected({ page }) {
+  const location=useLocation();
   if (!token()) return <Navigate to="/login" replace />;
 
   const user = getUser();
+  if(productEditorAccess(user,location.pathname)===false)return <Navigate to="/no-access" replace/>;
 
   // MASTER account is intentionally isolated to the MASTER panel.
   if (user?.role === "MASTER" && page.app !== "master") {
@@ -146,7 +150,7 @@ function StorageSettingsProtected({ master = false }) {
 
 export default function App() {
   return (
-    <Routes>
+    <Suspense fallback={<PageLoading />}><Routes>
       <Route path="/login" element={<LoginPage />} />
       <Route path="/register" element={<RegisterSuperadminPage />} />
       <Route path="/forgot-password" element={<ForgotPasswordPage />} />
@@ -169,6 +173,8 @@ export default function App() {
       <Route path="/dms/cashbook/bulk" element={<TransactionSubpageProtected channel="cash" mode="bulk"/>}/>
       <Route path="/dms/banking/statement-upload" element={<BankStatementUploadProtected/>}/>
 
+      <Route path="/dms/products/create" element={<Protected page={allPages.find(page=>page.path==="/dms/products")}/>}/>
+      <Route path="/dms/products/:productId/edit" element={<Protected page={allPages.find(page=>page.path==="/dms/products")}/>}/>
       {allPages.map((page) => (
         <Route
           key={page.path}
@@ -181,6 +187,6 @@ export default function App() {
         path="*"
         element={<Navigate to={token() ? homePath() : "/login"} replace />}
       />
-    </Routes>
+    </Routes></Suspense>
   );
 }

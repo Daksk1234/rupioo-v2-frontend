@@ -1,34 +1,50 @@
-import React,{useEffect,useState} from "react";
-import { api } from "../lib/api.js";
-
-const empty={code:"",name:"",mode:"VARIABLE",defaultPct:"0"};
+import FinalizedPromotionEditor,{blankFinalizedPromotion} from "./FinalizedPromotionEditor.jsx";
+import React,{useEffect,useState} from 'react';
+import {api,getUser} from '../lib/api.js';
+import {validateDiscountSlabs} from '../lib/variableDiscounts.js';
+const types={CASH:'Cash discount',QUANTITY:'Quantity discount',TARGET:'Target scheme',FESTIVAL:'Festival discount',YEARLY_TARGET:'Yearly target discount',SPECIAL:'Special discount'};
+const blank=()=>({name:'',mode:'VARIABLE',basis:'CASH',slabMetric:'AMOUNT',defaultPct:0,slabs:[{min:0,max:'',discountPct:''}],status:'ACTIVE',startsOn:'',endsOn:'',gradeCodes:[],target:{source:'SCHEME',metric:'AMOUNT',threshold:'',productId:'',startDate:'',endDate:''}});
 export default function PriceDiscountManager({onChanged=()=>{}}){
- const [rows,setRows]=useState([]),[show,setShow]=useState(false),[form,setForm]=useState(empty),[saving,setSaving]=useState(false),[message,setMessage]=useState("");
- const load=async()=>{try{const d=await api("/catalog/price-discount-rules");setRows(d.items||[]);}catch(e){setMessage(e.message);}};
- useEffect(()=>{load();},[]);
- const save=async()=>{
-   try{setSaving(true);if(!form.name?.trim()||!(form.code||form._id))throw new Error("Name and code are required");
-     const result=await api(form._id?`/catalog/price-discount-rules/${form._id}`:"/catalog/price-discount-rules",{method:form._id?"PUT":"POST",body:JSON.stringify({...form,defaultPct:Number(form.defaultPct)})});
-     setShow(false);setMessage("Discount saved");await load();onChanged(result);
-   }catch(e){setMessage(e.message)}finally{setSaving(false)}
- };
- const deactivate=async(row)=>{if(!window.confirm(`Deactivate ${row.name}?`))return;try{await api(`/catalog/price-discount-rules/${row._id}`,{method:"PUT",body:JSON.stringify({status:"INACTIVE"})});await load();onChanged();}catch(e){setMessage(e.message)}};
- return <section className="panel" style={{marginTop:10}}>
-   <div className="toolbar"><strong>Additional Discounts</strong><span className="tableSubText">FIXED: always applied • VARIABLE: configurable per product, lowest % first</span><button className="btn ghost" onClick={()=>{setForm(empty);setShow(!show)}}>+ Add Discount</button></div>
-   {message&&<div className="resultBanner">{message}</div>}
-   {show&&<div className="formGrid" style={{padding:12}}>
-    {!form._id&&<label>Code<input value={form.code} onChange={e=>setForm(f=>({...f,code:e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g,"")}))}/></label>}
-    <label>Discount Name<input value={form.name} onChange={e=>setForm(f=>({...f,name:e.target.value}))}/></label>
-    <label>Type<select value={form.mode} onChange={e=>setForm(f=>({...f,mode:e.target.value}))}><option value="FIXED">Fixed (always)</option><option value="VARIABLE">Variable (optional)</option></select></label>
-    <label>Default Discount %<input type="number" min="0" max="99.99" step="0.01" value={form.defaultPct} onChange={e=>setForm(f=>({...f,defaultPct:e.target.value}))}/></label>
-    <div className="formActions"><button className="btn ghost" onClick={()=>setShow(false)}>Cancel</button><button className="btn primary" disabled={saving} onClick={save}>{saving?"Saving…":"Save Discount"}</button></div>
-   </div>}
-   <div style={{display:"flex",gap:8,flexWrap:"wrap",marginTop:10}}>
-   {rows.map(row=><div className="subCard" key={row._id} style={{margin:0,padding:10,minWidth:190}}>
-     <div><strong>{row.name} ({row.defaultPct}%)</strong></div><small>{row.code} • {row.mode} • {row.status}</small>
-     <div className="rowActions"><button className="btn ghost" onClick={()=>{setForm({...row});setShow(true)}}>Edit</button>{row.status!=="INACTIVE"&&<button className="btn ghost" onClick={()=>deactivate(row)}>Deactivate</button>}</div>
-   </div>)}
-   {!rows.length&&<span className="tableSubText">No additional discounts. Grade discounts continue to work as before.</span>}
-   </div>
- </section>
+  const canManage=['SUPERADMIN','MASTER'].includes(String(getUser()?.role||'').toUpperCase());
+  const [rows,setRows]=useState([]),[form,setForm]=useState(null),[busy,setBusy]=useState(false),[message,setMessage]=useState(''),[grades,setGrades]=useState([]),[products,setProducts]=useState([]),[search,setSearch]=useState('');
+  const load=async()=>{try{const d=await api('/catalog/price-discount-rules');setRows(d.items||[])}catch(e){setMessage(e.message)}};
+  useEffect(()=>{load();api('/catalog/grades?status=ACTIVE&limit=200').then(d=>setGrades(d.items||[])).catch(e=>setMessage(e.message))},[]);
+  useEffect(()=>{if(!form?.target?.metric?.startsWith('PRODUCT_'))return;let active=true;const timer=setTimeout(()=>api(`/products?limit=50&q=${encodeURIComponent(search)}`).then(d=>{if(active)setProducts(d.items||d||[])}).catch(e=>{if(active)setMessage(e.message)}),250);return()=>{active=false;clearTimeout(timer)}},[search,form?.target?.metric]);
+  const patch=values=>setForm(f=>({...f,...values}));
+  const targetPatch=values=>setForm(f=>({...f,target:{...f.target,...values}}));
+  const save=async()=>{if(busy)return;setBusy(true);setMessage('');try{
+    if(!form.name.trim())throw new Error('Discount name is required');
+    const config=validateDiscountSlabs(form);
+    const result=await api(form._id?`/catalog/price-discount-rules/${form._id}`:'/catalog/price-discount-rules',{method:form._id?'PUT':'POST',body:JSON.stringify({...form,...config,defaultPct:Number(form.defaultPct||0)})});
+    setForm(null);setMessage('Discount saved');await load();onChanged(result);
+  }catch(e){setMessage(e.message)}finally{setBusy(false)}};
+  const slabPatch=(index,key,value)=>patch({slabs:form.slabs.map((s,i)=>i===index?{...s,[key]:value}:s)});
+  const isTarget=['TARGET','YEARLY_TARGET'].includes(form?.basis);
+  return <section className="panel">
+    <div className="masterActionRow"><strong>Invoice discount slabs</strong>{canManage&&<><button className="btn ghost" onClick={()=>setForm(blank())}>Create discount slabs</button><button className="btn ghost" onClick={()=>setForm({...blank(),mode:'FIXED',basis:''})}>Add normal pricing discount</button></>}</div>
+    <p>Active normal discounts and eligible slab discounts are deducted from invoice Basic before GST, in discount-code order. Cash discounts need payment verification. Date, grade and target conditions must qualify.</p>
+    {message&&<div className="resultBanner" role="status">{message}</div>}
+    {form&&<div className="modalOverlay"><section className="panel modalPanel" style={{maxWidth:900,maxHeight:'90vh',overflowY:'auto'}}><h3>{form._id?'Edit':'Create'} discount</h3>
+      <div className="formGrid"><label data-invoice-field="ruleName">Name<input value={form.name} onChange={e=>patch({name:e.target.value})}/></label>
+      {form.mode==='VARIABLE'?<><label data-invoice-field="ruleBasis">Discount type<select value={form.basis} onChange={e=>{const basis=e.target.value;patch({basis,slabMetric:['TARGET','YEARLY_TARGET'].includes(basis)?'ACHIEVEMENT_PERCENT':basis==='QUANTITY'?'QUANTITY':'AMOUNT',target:basis==='TARGET'?{source:'DMS_FINAL'}:basis==='YEARLY_TARGET'?{source:'YEARLY'}:{source:'SCHEME'},promotion:form.promotion||blankFinalizedPromotion(),slabs:[{min:['TARGET','YEARLY_TARGET'].includes(basis)?100:0,max:'',discountPct:''}]})}}>{Object.entries(types).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label>
+      <label data-invoice-field="ruleMetric">Slabs measured by<select value={form.basis==='QUANTITY'?'QUANTITY':form.slabMetric} onChange={e=>patch({slabMetric:e.target.value})}>{isTarget?<option value="ACHIEVEMENT_PERCENT">Achievement % of target</option>:form.basis==='QUANTITY'?<option value="QUANTITY">Total primary quantity</option>:<><option value="AMOUNT">Invoice taxable amount (INR)</option><option value="QUANTITY">Total primary quantity</option></>}</select></label>
+      <label data-invoice-field="ruleStart">Starts on<input type="date" value={form.startsOn||''} onChange={e=>patch({startsOn:e.target.value})}/></label><label data-invoice-field="ruleEnd">Ends on<input type="date" value={form.endsOn||''} min={form.startsOn} onChange={e=>patch({endsOn:e.target.value})}/></label>
+      <label data-invoice-field="ruleGrades">Eligible customer grades<select multiple value={form.gradeCodes||[]} onChange={e=>patch({gradeCodes:Array.from(e.target.selectedOptions,o=>o.value)})}>{grades.map(g=><option key={g.code} value={g.code}>{g.name}</option>)}</select><small>No selection means all grades.</small><button type="button" className="btn ghost small" onClick={()=>patch({gradeCodes:[]})}>All grades</button></label></>:<label data-invoice-field="rulePercentage">Discount %<input type="number" min="0" max="99.99" step=".01" value={form.defaultPct} onChange={e=>patch({defaultPct:e.target.value})}/></label>}
+      <label data-invoice-field="ruleStatus">Status<select value={form.status} onChange={e=>patch({status:e.target.value})}><option>ACTIVE</option><option>INACTIVE</option></select></label></div>
+      {isTarget&&<section className="panel"><h4>Target and achievement</h4><p>Only posted invoices dated within the target period count. The invoice being created is excluded; the target must already be achieved.</p><div className="formGrid">
+        {form.basis==='TARGET'&&<label data-invoice-field="targetSource">Target source<select value={form.target?.source||'SCHEME'} onChange={e=>targetPatch({source:e.target.value})}><option value="DMS_FINAL">Finalized DMS promotional activity</option><option value="SCHEME">Target achievement percentage slabs</option><option value="YEARLY">Customer yearly sales target</option></select></label>}
+        {form.target?.source==='DMS_FINAL'?<FinalizedPromotionEditor value={form.promotion} onChange={promotion=>patch({promotion})}/>:form.basis==='YEARLY_TARGET'||form.target?.source==='YEARLY'?<p>Reads the published customer target from Sales Target &amp; Achievement for the invoice financial year.</p>:<>
+        <label data-invoice-field="schemeName">Scheme name<input value={form.target?.schemeName||''} onChange={e=>targetPatch({schemeName:e.target.value})}/></label>
+        <label data-invoice-field="targetMetric">Target measurement<select value={form.target?.metric||'AMOUNT'} onChange={e=>targetPatch({metric:e.target.value,productId:''})}><option value="AMOUNT">Total sales amount</option><option value="QUANTITY">Total sales quantity</option><option value="PRODUCT_QUANTITY">Product quantity</option><option value="PRODUCT_AMOUNT">Product sales amount</option></select></label>
+        {form.target?.metric?.startsWith('PRODUCT_')&&<><label data-invoice-field="targetSearch">Find target product<input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Search products"/></label><label data-invoice-field="targetProduct">Target product<select value={form.target?.productId||''} onChange={e=>targetPatch({productId:e.target.value})}><option value="">Select product</option>{form.target?.productId&&!products.some(p=>String(p._id)===form.target.productId)&&<option value={form.target.productId}>Selected product ({form.target.productId})</option>}{products.map(p=><option key={p._id} value={p._id}>{p.name} {p.sku}</option>)}</select></label></>}
+        <label>Target amount / quantity<input type="number" min=".01" step="any" value={form.target?.threshold||''} onChange={e=>targetPatch({threshold:e.target.value})}/></label>
+        <label>Achievement period start<input type="date" value={form.target?.startDate||''} onChange={e=>targetPatch({startDate:e.target.value})}/></label><label>Achievement period end<input type="date" value={form.target?.endDate||''} min={form.target?.startDate} onChange={e=>targetPatch({endDate:e.target.value})}/></label></>}
+      </div></section>}
+      {form.mode==='VARIABLE'&&form.target?.source!=='DMS_FINAL'&&<><p>Enter non-overlapping inclusive ranges. Leave the last maximum blank for no upper limit. {isTarget?'100 means the customer has achieved the full target.':'Each matching slab sets the percentage for the whole eligible invoice amount.'}</p>
+      {(form.slabs||[]).map((slab,index)=><div className="formGrid" key={index}><label data-invoice-field="slabMin">Minimum<input type="number" min="0" step="any" value={slab.min} onChange={e=>slabPatch(index,'min',e.target.value)}/></label><label data-invoice-field="slabMax">Maximum<input type="number" min="0" step="any" value={slab.max??''} onChange={e=>slabPatch(index,'max',e.target.value)}/></label><label data-invoice-field="rulePercentage">Discount %<input type="number" min="0" max="99.99" step=".01" value={slab.discountPct} onChange={e=>slabPatch(index,'discountPct',e.target.value)}/></label><button type="button" className="btn ghost" onClick={()=>patch({slabs:form.slabs.filter((_,i)=>i!==index)})}>Remove slab</button></div>)}
+      <button className="btn ghost" onClick={()=>patch({slabs:[...(form.slabs||[]),{min:'',max:'',discountPct:''}]})}>Add slab</button></>}
+      {message&&<div role="alert" className="resultBanner">{message}</div>}<div className="formActions"><button className="btn ghost" disabled={busy} onClick={()=>setForm(null)}>Cancel</button><button className="btn primary" disabled={busy} onClick={save}>{busy?'Saving...':'Save discount'}</button></div>
+    </section></div>}
+    <div className="tableWrap"><table><thead><tr><th>Name</th><th>Type / measurement</th><th>Discount slabs</th><th>Validity</th><th>Status</th>{canManage&&<th>Actions</th>}</tr></thead><tbody>{rows.map(r=><tr key={r._id}><td>{canManage?<button className="linkButton" onClick={()=>setForm({...blank(),...r,slabMetric:r.slabMetric||(['TARGET','YEARLY_TARGET'].includes(r.basis)?'ACHIEVEMENT_PERCENT':r.basis==='QUANTITY'?'QUANTITY':'AMOUNT'),target:r.target||blank().target,slabs:r.slabs||[]})}>{r.name}</button>:r.name}</td><td>{types[r.basis]||r.mode} / {r.slabMetric||(r.basis==='QUANTITY'?'QUANTITY':'AMOUNT')}</td><td>{r.target?.source==='DMS_FINAL'?`${r.promotion?.activity?.ActivityName||'Promotional activity'} (${Object.keys(r.promotion||{}).filter(k=>k!=='activity').join(', ')})`:r.basis?(r.slabs||[]).map(s=>`${s.min} - ${s.max??'unlimited'}: ${s.discountPct}%`).join('; '):`${r.defaultPct}%`}</td><td>{r.startsOn||'Any date'} to {r.endsOn||'Any date'}</td><td>{r.status}</td>{canManage&&<td><button className="btn danger small" disabled={r.status==="INACTIVE"} onClick={async()=>{if(!confirm(`Delete ${r.name} from available discounts?`))return;try{await api(`/catalog/price-discount-rules/${r._id}`,{method:"DELETE"});await load();onChanged();}catch(e){setMessage(e.message);}}}>Delete</button></td>}</tr>)}</tbody></table></div>
+  </section>;
 }

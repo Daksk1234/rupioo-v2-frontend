@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
 import Logo from "../components/Logo.jsx";
+import GstFetchButton from "../components/GstFetchButton.jsx";
 import { api } from "../lib/api.js";
 import { bankDetailsFromIfsc, fetchGstCompany, fetchIfscCompany, fetchPincodeCompany, gstCompanyFields, pincodeCompanyFields } from "../lib/companyLookup.js";
 import "../register-superadmin.css";
@@ -172,7 +173,6 @@ export default function RegisterSuperadminPage() {
           ? [{ ...current.stakeholders[0], pan }]
           : current.stakeholders,
     }));
-    if (gstin.length === 15) lookupGst(gstin);
   };
 
   const lookupGst = async (gstinValue = form.gstin) => {
@@ -371,13 +371,13 @@ export default function RegisterSuperadminPage() {
             <section className="registerSection">
               <div className="registerSectionTitle"><Building2 size={17}/> Company & Login Details</div>
               <div className="registerGrid">
-                <label className="wide">
+                <label className="wide gstNumberField">
                   <span>GST Number *</span>
-                  <div className="registerInline">
-                    <input value={form.gstin} onChange={(e) => changeGstin(e.target.value)} placeholder="15-character GSTIN" />
-                    {gstLoading && <Loader2 size={14} className="spin"/>}
+                  <div className="gstInputRow gstNumberRow">
+                    <input value={form.gstin} disabled={gstLoading} onChange={(e) => changeGstin(e.target.value)} placeholder="15-character GSTIN" />
+                    <GstFetchButton gstin={form.gstin} busy={gstLoading} onFetch={lookupGst}/>
                   </div>
-                  <small>GST details auto-fetch after all 15 characters are entered.</small>
+                  <small>Click Fetch GST Details to load current details and save them to the Global Customer Registry.</small>
                   {form.gstVerified && <small className="good"><CircleCheckBig size={12}/> GST verified</small>}
                 </label>
                 <label><span>PAN Number *</span><input value={form.pan} readOnly placeholder="Auto from GSTIN"/></label>

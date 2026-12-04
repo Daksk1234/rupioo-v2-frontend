@@ -1,0 +1,8 @@
+.customerAssignmentLegend { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.customerAssignmentType { display: inline-block; padding: 3px 9px; border-radius: 6px; font-weight: 600; }
+.customerAssignmentType.creditor { color: #991b1b; background: #fee2e2; }
+.customerAssignmentType.debtor { color: #166534; background: #dcfce7; }
+.customerAssignmentTable.tableWrap tbody tr.customerAssignmentRow--creditor td { background: #fff1f2; }
+.customerAssignmentTable.tableWrap tbody tr.customerAssignmentRow--debtor td { background: #f0fdf4; }
+.customerAssignmentTable .customerAssignmentRow--creditor .customerAssignmentName { color: #991b1b; font-weight: 600; }
+.customerAssignmentTable .customerAssignmentRow--debtor .customerAssignmentName { color: #166534; font-weight: 600; }

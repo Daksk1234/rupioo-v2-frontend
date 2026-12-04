@@ -309,6 +309,8 @@
 .searchEmpty { padding: 18px; color: #9699ab; text-align: center; font-size: 10px; }
 
 .animatedAiButton {
+  /* Clip the moving shine to this small surface instead of repainting the header. */
+  contain: paint;
   min-height: 38px;
   display: flex;
   align-items: center;
@@ -328,12 +330,13 @@
 .animatedAiButton::before {
   content: "";
   position: absolute;
-  width: 35px;
+  width: 100%;
   height: 80px;
   top: -20px;
-  left: -50px;
-  transform: rotate(20deg);
-  background: rgba(255,255,255,.25);
+  left: 0;
+  transform-origin: 17.5px 40px;
+  transform: translateX(-50px) rotate(20deg);
+  background: linear-gradient(90deg, rgba(255,255,255,.25) 0 35px, transparent 35px);
   animation: aiShine 4s ease-in-out infinite;
 }
 
@@ -432,8 +435,8 @@
 }
 
 @keyframes aiShine {
-  0%, 72% { left: -50px; }
-  88%, 100% { left: 120%; }
+  0%, 72% { transform: translateX(-50px) rotate(20deg); }
+  88%, 100% { transform: translateX(120%) rotate(20deg); }
 }
 
 @media (max-width: 1420px) {

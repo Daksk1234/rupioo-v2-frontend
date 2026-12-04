@@ -214,7 +214,11 @@ export async function api(path, options = {}) {
 }
 
 export async function apiBlob(path, options = {}) {
-  const headers = { ...(options.headers || {}) };
+  const headers = {
+    // JSON-backed exports need the same body parsing as normal API requests.
+    ...(typeof options.body === "string" ? { "Content-Type": "application/json" } : {}),
+    ...(options.headers || {}),
+  };
   const authToken = token();
   if (!isPublicApiPath(path) && authToken) {
     headers.Authorization = `Bearer ${authToken}`;

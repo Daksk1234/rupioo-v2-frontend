@@ -1,0 +1,168 @@
+/* Keep the full price calculation within the available page width. */
+.pricingPage,
+.pricingPagePanel,
+.pricingSubcategories {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.pricingPage .pricingPageToolbar {
+  gap: 10px;
+  padding-block: 14px;
+}
+
+.pricingPage .pricingPageSearch {
+  flex: 1 1 280px;
+  min-width: 0;
+  max-width: none;
+}
+
+.pricingPageSearch > svg {
+  flex: none;
+}
+
+.pricingPageSearch input {
+  width: 100%;
+}
+
+.pricingPageSearch input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+}
+
+.pricingSearchClear {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #738b87;
+}
+
+.pricingPage .pricingTypeTabs {
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+
+.pricingPage .pricingTypeTabs button {
+  padding: 8px;
+  gap: 5px;
+}
+
+.pricingPage .pricingProductCount {
+  width: auto;
+  white-space: nowrap;
+}
+
+.pricingSearchHint {
+  margin: 10px 0;
+  color: #80928c;
+  line-height: 1.5;
+}
+
+.pricingPageTools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-block: 4px 14px;
+  border-bottom: 1px solid #e2e8eb;
+}
+
+.pricingPageTools .pricingMarginLegend {
+  margin-left: auto;
+}
+
+#root .pricingPage .pricingListTable {
+  width: 100%;
+  max-height: none;
+  overflow: visible;
+}
+
+#root .pricingPage .pricingListTable .smartDataTable {
+  width: 100% !important;
+  min-width: 0 !important;
+  table-layout: fixed !important;
+}
+
+#root .pricingPage .pricingListTable :is(th, td) {
+  min-width: 0;
+  padding: 12px 4px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  position: static;
+  box-shadow: none;
+}
+
+#root .pricingPage .pricingListTable th {
+  padding-inline: 3px;
+  text-transform: none;
+  letter-spacing: normal !important;
+}
+
+.pricingPage .pricingColumnHeader {
+  align-items: flex-start;
+  gap: 3px;
+}
+
+.pricingPage .pricingColumnHeader > svg {
+  display: none;
+}
+
+.pricingPage .pricingColumnHeader > span {
+  min-width: 0;
+}
+
+.pricingPage .pricingProductCell {
+  max-width: 100%;
+  gap: 4px;
+}
+
+.pricingPage .pricingProductCell small {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.pricingPage :is(.pricingPriceCell, .pricingMrpCell, .pricingDiscountCell, .pricingGradeCell) {
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.pricingPage .pricingEditableHeader {
+  gap: 4px;
+}
+
+.pricingPage .pricingProductType {
+  width: 100%;
+  min-width: 0;
+  padding-inline: 3px !important;
+}
+
+.pricingPage .pricingBasicEditor > div {
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.pricingPage .pricingBasicEditor input {
+  flex: 1 1 100%;
+  width: 100%;
+  max-width: 100%;
+}
+
+@media (max-width: 700px) {
+  #root .pricingPage .pricingListTable td::before {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .pricingPage .pricingTypeTabs {
+    flex-wrap: wrap;
+    max-width: 100%;
+  }
+}

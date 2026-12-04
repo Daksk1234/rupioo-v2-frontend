@@ -28,6 +28,10 @@ import CreateLookupButton, {
 } from "../components/CreateLookupButton.jsx";
 import EditMasterLink from "../components/EditMasterLink.jsx";
 import ScanAndFill from "../components/ScanAndFill.jsx";
+import GstFetchButton from "../components/GstFetchButton.jsx";
+import {fetchGstCompany} from "../lib/companyLookup.js";
+import {customerGstRecord} from "../lib/customerGstin.js";
+import {getAppSearch} from "../lib/appLocation.js";
 import { api, apiBlob, getUser } from "../lib/api.js";
 import {
   bankFieldsFromIfsc,
@@ -95,6 +99,9 @@ const emptyBank = () => ({
   accountNumber: "",
   accountName: "",
 });
+const conversionDraftKey = id => `dms-customer-draft:${getUser()?.tenantKey || ""}:${id}`;
+const readConversionDraft = id => {try{return JSON.parse(localStorage.getItem(conversionDraftKey(id)) || "{}")}catch{return {}}};
+
 export const blankCustomer = () => ({
   sourceLeadId: "",
   firstName: "",
@@ -231,8 +238,6 @@ const bulkUploadFields = [
   },
   { key: "ownerName", label: "Owner Name" },
   { key: "ownerMobile", label: "Owner Mobile" },
-  { key: "ownerPan", label: "Owner PAN" },
-  { key: "ownerAadhaar", label: "Owner Aadhaar" },
   { key: "ownerPincode", label: "Owner Pincode" },
   { key: "ownerAddress", label: "Owner Address" },
   { key: "email", label: "Email" },
@@ -257,7 +262,6 @@ const bulkUploadFields = [
   { key: "salespersonId", label: "Salesperson ID" },
   { key: "gradeCode", label: "Customer Grade" },
   { key: "gradeDiscountPct", label: "Grade Discount %", type: "number" },
-  { key: "priceList", label: "Price List" },
   { key: "openingBalance", label: "Opening Balance", type: "number" },
   {
     key: "openingBalanceType",
@@ -375,7 +379,7 @@ export default function CustomerPage({
     [listDrafts, setListDrafts] = useState({}),
     [savingCustomerId, setSavingCustomerId] = useState(""),
     [savingAllCustomers, setSavingAllCustomers] = useState(false),
-    [customerType, setCustomerType] = useState("ALL"),
+    [customerType, setCustomerType] = useState("DEBITOR"),
     [typeCounts, setTypeCounts] = useState({ ALL: 0, DEBITOR: 0, CREDITOR: 0, BOTH: 0, OTHER: 0 });
   const isSuperAdmin = String(user?.role || "").toUpperCase() === "SUPERADMIN";
   const bulkUploadInput = useRef(null);
@@ -406,9 +410,13 @@ export default function CustomerPage({
       state: user?.companyProfile?.state || "",
       pincode: user?.companyProfile?.pincode || "",
     }));
+  const customerFormRef=useRef(form);customerFormRef.current=form;
   const pageAccess = accessForPath(
     typeof window !== "undefined" ? window.location.pathname : "/dms/customers",
   );
+  const assignedCustomerAccess=user?.pageAccess?.["/dms/customers"];
+  const canCreateCustomers=["MASTER","SUPERADMIN"].includes(user?.role)||!assignedCustomerAccess||Boolean(assignedCustomerAccess.create);
+  const canEditCustomers=["MASTER","SUPERADMIN"].includes(user?.role)||!assignedCustomerAccess||Boolean(assignedCustomerAccess.edit);
   const canDeleteCustomers =
     ["MASTER", "SUPERADMIN"].includes(String(user?.role || "").toUpperCase()) ||
     Boolean(pageAccess?.delete);
@@ -531,17 +539,22 @@ export default function CustomerPage({
     loadTransportMatches({ ...form, regionType: mode });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [form.pincode, form.city, firmLocation.city]);
+  const draftSaveSequence=useRef(0);
+  useEffect(()=>{if(!show||!form.sourceLeadId)return;const sequence=++draftSaveSequence.current;const timer=setTimeout(()=>{api(`/leads/${encodeURIComponent(form.sourceLeadId)}/conversion-draft`,{method:"PUT",body:JSON.stringify({...form,password:undefined})}).catch(e=>{if(sequence===draftSaveSequence.current)setMsg("Draft saved on this device. Server save: "+e.message)});},700);return()=>clearTimeout(timer)},[form,show]);
   const gstLookupSequence = useRef(0);
   const formRef = useRef(form);
   formRef.current = form;
+  useEffect(()=>{if(show && form.sourceLeadId){try{localStorage.setItem(conversionDraftKey(form.sourceLeadId),JSON.stringify({...form,password:undefined}))}catch{}}},[form,show]);
   const gstRequests = useRef(new Map());
-  const lookupCustomerGst = useCallback(gstin => {
-    if (!gstRequests.current.has(gstin)) {
-      const request = api(`/reference/gst/search?gstin=${encodeURIComponent(gstin)}`)
-        .finally(() => gstRequests.current.delete(gstin));
-      gstRequests.current.set(gstin, request);
+  const [listEditIds,setListEditIds] = useState([]);
+  const lookupCustomerGst = useCallback((gstin, refresh = false) => {
+    const key = `${gstin}:${refresh}`;
+    if (!gstRequests.current.has(key)) {
+      const request = (refresh ? fetchGstCompany(gstin) : api(`/reference/gst/search?gstin=${encodeURIComponent(gstin)}`))
+        .finally(() => gstRequests.current.delete(key));
+      gstRequests.current.set(key, request);
     }
-    return gstRequests.current.get(gstin);
+    return gstRequests.current.get(key);
   }, []);
   const change = (k, v) => {
     if (k === "gstin") gstLookupSequence.current++;
@@ -678,7 +691,8 @@ export default function CustomerPage({
           if (key === "ownerPincode") Object.assign(next,{ownerArea:first.area || "",ownerCity:first.city || first.area || "",ownerDistrict:first.district || "",ownerState:first.state || ""});
           else Object.assign(next,{area:first.area || "",city:first.city || first.area || "",district:first.district || "",state:first.state || ""});
         }
-        if (lookup.assignment) next.salespersonId = lookup.assignment.autoUserId || ((lookup.assignment.users || []).some(user => String(user._id) === String(next.salespersonId)) ? next.salespersonId : "");
+        if (String(next.partyType).toUpperCase() === "CREDITOR") next.salespersonId = "";
+        else if (lookup.assignment) next.salespersonId = lookup.assignment.autoUserId || ((lookup.assignment.users || []).some(user => String(user._id) === String(next.salespersonId)) ? next.salespersonId : "");
         return next;
       })} : previous);
       return `Applied ${customerFillFields.find(field => field.key === key)?.label} to all customers.${warning}`;
@@ -688,7 +702,7 @@ export default function CustomerPage({
     const sourceRow = bulkReview?.rows?.[index]?.sourceRow;
     if (sourceRow == null) return;
     try {
-      const result = await lookupCustomerGst(gstin);
+      const result = await lookupCustomerGst(gstin, true);
       setBulkReview(previous => previous ? {...previous,rows:previous.rows.map(row => row.sourceRow === sourceRow && normalizeCustomerGstin(row.gstin) === gstin
         ? {...customerFormFromGst(row,result,gstin),_gstLookupDone:gstin,_serverError:undefined} : row)} : previous);
     } catch (error) {setBulkNotice(error.message);}
@@ -753,7 +767,12 @@ export default function CustomerPage({
         : s.filter((x) => !ids.includes(x)),
     );
 
-  const loadAssignment = async (pin) => {
+  const loadAssignment = async (pin,partyType=customerFormRef.current.partyType) => {
+    if (String(partyType).toUpperCase() === "CREDITOR") {
+      setAssignment({users:[],requiresSelection:false,autoUserId:""});
+      setForm(current=>({...current,salespersonId:""}));
+      return;
+    }
     const p = digits(pin).slice(0, 6);
     if (p.length !== 6) {
       setAssignment({ users: [], requiresSelection: false, autoUserId: "" });
@@ -762,11 +781,12 @@ export default function CustomerPage({
     const a = await api(`/access/assignment-options?pincode=${p}`).catch(
       () => ({ users: [], requiresSelection: false, autoUserId: "" }),
     );
+    if(String(customerFormRef.current.partyType).toUpperCase()==="CREDITOR"){setAssignment({users:[],requiresSelection:false,autoUserId:""});return;}
     setAssignment(a || { users: [], requiresSelection: false, autoUserId: "" });
     setForm((f) => ({
       ...f,
       salespersonId:
-        a?.autoUserId ||
+        String(f.partyType).toUpperCase() === "CREDITOR" ? "" : a?.autoUserId ||
         ((a?.users || []).some((u) => String(u._id) === String(f.salespersonId))
           ? f.salespersonId
           : ""),
@@ -778,7 +798,7 @@ export default function CustomerPage({
     }
     return a;
   };
-  const lookupPincode = async (kind, raw) => {
+  const lookupPincode = async (kind, raw, partyType=customerFormRef.current.partyType) => {
     const p = digits(raw).slice(0, 6);
     setForm((f) => ({
       ...f,
@@ -810,7 +830,7 @@ export default function CustomerPage({
           state: first.state || r.state || "",
           serviceArea: f.serviceArea || first.area || "",
         }));
-        await loadAssignment(p);
+        await loadAssignment(p,partyType);
       }
     } catch (e) {
       setMsg(e.message);
@@ -841,16 +861,14 @@ export default function CustomerPage({
     const gstin = normalizeCustomerGstin(gstinValue);
     if (gstin.length !== 15) return;
     const sequence = ++gstLookupSequence.current;
-    setMsg("Searching the Global Customer Registry, then the GST API if needed...");
+    setMsg("Fetching current GST details...");
     try {
-      const result = await lookupCustomerGst(gstin);
+      const result = await lookupCustomerGst(gstin, true);
       if (sequence !== gstLookupSequence.current || normalizeCustomerGstin(formRef.current.gstin) !== gstin) return;
       setForm(current => normalizeCustomerGstin(current.gstin) === gstin ? customerFormFromGst(current, result, gstin) : current);
       const pincode = digits(result.principalAddressRaw?.pncd).slice(0,6);
       if (pincode.length === 6) await lookupPincode("company",pincode);
-      if (sequence === gstLookupSequence.current) setMsg(result.source === "GLOBAL_CUSTOMER_REGISTRY"
-        ? "Customer details loaded from the Global Customer Registry."
-        : "Customer details loaded from the GST API.");
+      if (sequence === gstLookupSequence.current) setMsg("GST details fetched and saved to the Global Customer Registry.");
     } catch (error) {if (sequence === gstLookupSequence.current) setMsg(error.message);}
   };
   const captureGeo = () =>
@@ -864,6 +882,7 @@ export default function CustomerPage({
       : setMsg("Geolocation not supported");
 
   const openCreate = () => {
+    setListEditIds([]);
     setEdit(null);
     setForm(blankCustomer());
     setCompanyAreas([]);
@@ -886,6 +905,8 @@ export default function CustomerPage({
         ownerMobile: p.ownerMobile || p.mobile || "",
         companyContactNumber: p.mobile || "",
         dealsInProducts: p.dealsInProducts || "",
+        ...readConversionDraft(leadId),
+        sourceLeadId:leadId,
       };
       setEdit(null);
       setForm(next);
@@ -894,7 +915,7 @@ export default function CustomerPage({
       setTransporterMatches([]);
       setShow(true);
       setMsg(`Customer onboarding from Lead ${leadId}`);
-      if (next.pincode) await lookupPincode("company", next.pincode);
+      if (next.pincode) await lookupPincode("company", next.pincode,next.partyType);
     } catch (e) {
       setMsg(e.message);
     }
@@ -908,7 +929,7 @@ export default function CustomerPage({
       const g = d?.global && typeof d.global === "object" ? d.global : {};
       const contacts = recordArray(c.contacts);
       const addresses = recordArray(c.addresses);
-      const gstins = recordArray(g.gstins);
+      const selectedGst = customerGstRecord(c,g);
       const contact = contacts.find((x) => x?.primary) || contacts[0] || {};
       const a =
         addresses.find((x) => String(x?.type || "").toUpperCase() === "BILLING") ||
@@ -932,7 +953,7 @@ export default function CustomerPage({
         tradeName: g.tradeName || "",
         businessType: c.businessType || "",
         firmType: c.firmType || g.gstProfile?.constitution || "",
-        gstStatus: c.gstStatus || gstins[0]?.status || "",
+        gstStatus: c.gstStatus || selectedGst.status || "",
         gstRange: c.gstRange || "",
         eInvoiceStatus: c.eInvoiceStatus || "",
         filingFrequency:
@@ -942,8 +963,8 @@ export default function CustomerPage({
           c.registrationType ||
           gstTypeFromApi(g.gstProfile?.taxpayerType) ||
           "UNKNOWN",
-        gstin: gstins[0]?.value || "",
-        gstApiVerified: String(gstins[0]?.status || "").toUpperCase() === "VERIFIED",
+        gstin: selectedGst.value || "",
+        gstApiVerified: String(selectedGst.status || "").toUpperCase() === "VERIFIED",
         pan: g.pan || "",
         email: contact.email || "",
         dealsInProducts: c.dealsInProducts || "",
@@ -998,7 +1019,7 @@ export default function CustomerPage({
       setForm(next);
       setEdit(row);
       setShow(true);
-      if (next.pincode) await lookupPincode("company", next.pincode);
+      if (next.pincode) await lookupPincode("company", next.pincode,next.partyType);
       if (next.ownerPincode) await lookupPincode("owner", next.ownerPincode);
     } catch (e) {
       setMsg(e.message);
@@ -1007,7 +1028,7 @@ export default function CustomerPage({
   useEffect(() => {
     if (approvalsOnly) return;
     const lookupEditId = getLookupEditId();
-    const leadId = new URLSearchParams(window.location.search).get("leadId");
+    const leadId = new URLSearchParams(getAppSearch()).get("leadId");
     if (lookupEditId) openEdit({ globalCustomerId: lookupEditId });
     else if (leadId) openCreateFromLead(leadId);
     else if (autoOpenCreate) openCreate();
@@ -1202,6 +1223,7 @@ export default function CustomerPage({
             ? "Customer created and activated"
             : "Customer saved"),
       );
+      if(form.sourceLeadId)localStorage.removeItem(conversionDraftKey(form.sourceLeadId));
       setShow(false);
       setEdit(null);
       await load(1);
@@ -1333,6 +1355,7 @@ export default function CustomerPage({
         entries.forEach(([id]) => { if (!failedIds.has(String(id))) delete next[id]; });
         return next;
       });
+      setListEditIds(current=>current.filter(id=>failedIds.has(String(id))));
       const failed = Number(result?.failedCount ?? failedRows.length);
       const saved = Number(result?.savedCount ?? (entries.length - failed));
       const sample = failedRows.slice(0, 3).map((x) => `${x.name || x.globalCustomerId}: ${x.error}`).join(" | ");
@@ -1472,127 +1495,28 @@ export default function CustomerPage({
         />
       )}
       {msg && <div className="resultBanner good">{msg}</div>}
-      {!approvalsOnly && (
-        <PageHeader
-          title="Customer Master"
-          description="Previous DMS fields, assignment and multiple bank accounts."
-          onAdd={openCreate}
-          addLabel="Create Customer"
-        />
-      )}
-      {!approvalsOnly && (
-        <>
-          <section className="panel" style={{ padding: 12, marginBottom: 12 }}>
-            <div className="toolbar">
-              <div>
-                <strong>Customer Bulk Upload</strong>
-                <div className="tableSubText">
-                  File is reviewed first. You can edit every uploaded row before
-                  anything is written to the database.
-                </div>
-              </div>
-              <div className="toolbarActions">
-                {isSuperAdmin && (
-                  <button
-                    className="btn ghost"
-                    disabled={downloadingData}
-                    onClick={downloadCustomerData}
-                  >
-                    <Download size={15} />
-                    {downloadingData ? "Downloading..." : "Download Data"}
-                  </button>
-                )}
-                <button
-                  className="btn ghost"
-                  onClick={downloadCustomerBulkTemplate}
-                >
-                  <Download size={15} />
-                  Template
-                </button>
-                <button
-                  className="btn primary"
-                  disabled={bulkBusy}
-                  onClick={() => bulkUploadInput.current?.click()}
-                >
-                  <Upload size={15} />
-                  {bulkBusy ? "Reading..." : "Bulk Upload & Review"}
-                </button>
-                <input
-                  ref={bulkUploadInput}
-                  hidden
-                  type="file"
-                  accept=".xlsx,.xls,.csv"
-                  onChange={(e) => previewCustomerBulk(e.target.files?.[0])}
-                />
-              </div>
-            </div>
-          </section>
-          {bulkNotice && (
-            <div
-              className={`resultBanner ${bulkNotice.toLowerCase().includes("need correction") || bulkNotice.toLowerCase().includes("error") ? "bad" : "good"}`}
-            >
-              {bulkNotice}
-            </div>
-          )}
-          <BulkTools
-            endpoint="/customers"
-            fields={bulkFields}
-            editFields={bulkFields.filter((f) => !f.noBulkEdit)}
-            selectedIds={selected}
-            onClear={() => setSelected([])}
-            onDone={() => load(1)}
-            allowUpload={false}
-            allowDelete={canDeleteCustomers}
-            deleteText="Bulk Delete"
-            templateName="customers-bulk-template.csv"
-          />
-        </>
-      )}
       <section className="panel">
-        <div className="toolbar">
-          <div className="searchBox">
-            <Search />
-            <input
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && load(1)}
-              placeholder="Search customer..."
-            />
-          </div>
-          <div className="toolbarActions">
-            {!approvalsOnly && (
-              <button
-                type="button"
-                className="btn primary"
-                disabled={savingAllCustomers || Object.keys(listDrafts).length === 0}
-                onClick={(e) => saveAllCustomerListRows(e)}
-                title="Save all edited customer rows in one request"
-              >
-                {savingAllCustomers ? "Saving All..." : `Save All Changes (${Object.keys(listDrafts).length})`}
-              </button>
-            )}
-            <button className="btn ghost" onClick={() => load()}>
-              <RefreshCw />
-              Refresh
-            </button>
-            {canDeleteCustomers && (
-              <button
-                className="btn dangerBtn"
-                disabled={deletingAll}
-                onClick={deleteAllCustomers}
-              >
-                <Trash2 />
-                {deletingAll ? "Deleting..." : "Delete All"}
-              </button>
-            )}
-          </div>
+        <div className="masterActionRow">
+          <div className="searchBox"><Search/><input value={q} onChange={e=>setQ(e.target.value)} onKeyDown={e=>e.key==="Enter"&&load(1)} placeholder="Search customer..."/></div>
+          {!approvalsOnly&&<>
+            <button className="btn primary" disabled={!canCreateCustomers} onClick={openCreate}><Plus size={15}/>Create Customer</button>
+            <button className="btn ghost" onClick={downloadCustomerBulkTemplate}><Download size={15}/>Template</button>
+            <button className="btn ghost" disabled={bulkBusy||!canCreateCustomers} onClick={()=>bulkUploadInput.current?.click()}><Upload size={15}/>Bulk Upload & Review</button>
+            <input ref={bulkUploadInput} hidden type="file" accept=".xlsx,.xls,.csv" onChange={e=>previewCustomerBulk(e.target.files?.[0])}/>
+            {isSuperAdmin&&<button className="btn ghost" disabled={downloadingData} onClick={downloadCustomerData}><Download size={15}/>Download Data</button>}
+            <span>{selected.length} selected</span>
+            <button className="btn ghost" disabled={!selected.length||!canEditCustomers} onClick={()=>setListEditIds([...selected])}><Pencil size={15}/>Edit Selected</button>
+            <button className="btn primary" disabled={!canEditCustomers||savingAllCustomers||!Object.keys(listDrafts).length} onClick={saveAllCustomerListRows}>{savingAllCustomers?"Saving...":"Save Changes"}</button>
+          </>}
+          <button className="btn ghost" onClick={()=>load()}><RefreshCw size={15}/>Refresh</button>
         </div>
+        {bulkNotice&&<div className="resultBanner">{bulkNotice}</div>}
         {!approvalsOnly && (
           <div className="customerTypeTabs" role="tablist" aria-label="Customer type">
             {[
               ["ALL", "All"],
-              ["DEBITOR", "Debtors"],
-              ["CREDITOR", "Creditors"],
+              ["DEBITOR", "Customers (Debtors)"],
+              ["CREDITOR", "Suppliers (Creditors)"],
               ["BOTH", "Both"],
               ["OTHER", "Other"],
             ].map(([value, label]) => (
@@ -1636,7 +1560,7 @@ export default function CustomerPage({
               key: "gstin",
               label: "GSTIN",
               render: (r) => {
-                const gst = (r?.global?.gstins || [])[0] || {};
+                const gst = customerGstRecord(r);
                 const verified = String(gst?.status || "").toUpperCase() === "VERIFIED";
                 return <div><span>{safeText(gst?.value, "—")}</span>{verified && <small style={{display:"block",fontWeight:700}}>✓ Verified GSTIN</small>}</div>;
               },
@@ -1664,7 +1588,7 @@ export default function CustomerPage({
               key: "salesperson",
               label: "Sales Person",
               render: (r) => String(r?.partyType || "").toUpperCase() === "CREDITOR" ? <small>Not required</small> : (
-                <select onClick={(e) => e.stopPropagation()} value={rowDraftValue(r, "salespersonId", r?.salespersonId || "")} onChange={(e) => setRowDraft(r, "salespersonId", e.target.value)}>
+                <select disabled={!canEditCustomers||!selected.includes(r.globalCustomerId)||!listEditIds.includes(r.globalCustomerId)} onClick={(e) => e.stopPropagation()} value={rowDraftValue(r, "salespersonId", r?.salespersonId || "")} onChange={(e) => setRowDraft(r, "salespersonId", e.target.value)}>
                   <option value="">Select Sales Person</option>
                   {salesUsers.map((u) => <option key={u._id} value={u._id}>{u.name}</option>)}
                 </select>
@@ -1674,14 +1598,14 @@ export default function CustomerPage({
               key: "password",
               label: "Password",
               render: (r) => (
-                <input onClick={(e) => e.stopPropagation()} type="password" value={rowDraftValue(r, "password", "")} placeholder={r?.portalLoginEnabled ? "Set new password" : "Set password"} onChange={(e) => setRowDraft(r, "password", e.target.value)} />
+                <input disabled={!canEditCustomers||!selected.includes(r.globalCustomerId)||!listEditIds.includes(r.globalCustomerId)} onClick={(e) => e.stopPropagation()} type="password" value={rowDraftValue(r, "password", "")} placeholder={r?.portalLoginEnabled ? "Set new password" : "Set password"} onChange={(e) => setRowDraft(r, "password", e.target.value)} />
               ),
             },
             {
               key: "paymentType",
               label: "Payment Type",
               render: (r) => (
-                <select onClick={(e) => e.stopPropagation()} value={rowDraftValue(r, "paymentType", r?.paymentType || "CASH")} onChange={(e) => setRowDraft(r, "paymentType", e.target.value)}>
+                <select disabled={!canEditCustomers||!selected.includes(r.globalCustomerId)||!listEditIds.includes(r.globalCustomerId)} onClick={(e) => e.stopPropagation()} value={rowDraftValue(r, "paymentType", r?.paymentType || "CASH")} onChange={(e) => setRowDraft(r, "paymentType", e.target.value)}>
                   <option value="CASH">Cash</option><option value="CREDIT">Credit</option>
                 </select>
               ),
@@ -1690,47 +1614,59 @@ export default function CustomerPage({
               key: "openingBalance",
               label: "Opening Balance",
               render: (r) => (
-                <input onClick={(e) => e.stopPropagation()} type="number" value={rowDraftValue(r, "openingBalance", Number(r?.accountingProfile?.openingBalance || 0))} onChange={(e) => setRowDraft(r, "openingBalance", e.target.value)} style={{width:110}} />
+                <input disabled={!canEditCustomers||!selected.includes(r.globalCustomerId)||!listEditIds.includes(r.globalCustomerId)} onClick={(e) => e.stopPropagation()} type="number" value={rowDraftValue(r, "openingBalance", Number(r?.accountingProfile?.openingBalance || 0))} onChange={(e) => setRowDraft(r, "openingBalance", e.target.value)} style={{width:110}} />
               ),
             },
             {
               key: "gradeCode",
               label: "Grade",
               render: (r) => (
-                <select onClick={(e) => e.stopPropagation()} value={rowDraftValue(r, "gradeCode", r?.gradeCode || "")} onChange={(e) => setRowDraft(r, "gradeCode", e.target.value)}>
+                <select disabled={!canEditCustomers||!selected.includes(r.globalCustomerId)||!listEditIds.includes(r.globalCustomerId)} onClick={(e) => e.stopPropagation()} value={rowDraftValue(r, "gradeCode", r?.gradeCode || "")} onChange={(e) => setRowDraft(r, "gradeCode", e.target.value)}>
                   <option value="">No Grade</option>
                   {grades.map((g) => <option key={g._id || g.code} value={g.code}>{g.name || g.code}</option>)}
                 </select>
               ),
             },
             {
-              key: "saveCustomer",
-              label: "Save",
-              render: (r) => {
-                const id = r?.globalCustomerId;
-                const dirty = Boolean(Object.keys(listDrafts[id] || {}).length);
-                return (
-                  <button
-                    type="button"
-                    className="btn primary"
-                    disabled={!dirty || savingCustomerId === id}
-                    onClick={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      saveCustomerListRow(r, e);
-                    }}
-                    title={dirty ? "Save all changed customer assignments and terms" : "No changes"}
-                  >
-                    {savingCustomerId === id ? "Saving..." : "Save"}
-                  </button>
-                );
-              },
-            },
-            {
               key: "pincode",
               label: "Pincode",
               render: (r) => safeText(billingAddressOf(r?.addresses)?.pincode, "—"),
             },
+            {key:"partyType",label:"Party Type",render:r=>safeText(r.partyType,"?")},
+            {key:"registrationType",label:"GST Type",render:r=>safeText(r.registrationType,"?")},
+            {key:"pan",label:"Company PAN",render:r=>safeText(r.global?.pan,"?")},
+            {key:"ownerName",label:"Owner",render:r=>safeText(r.ownerName,"?")},
+            {key:"ownerMobile",label:"Owner Mobile",render:r=>safeText(r.ownerMobile,"?")},
+            {key:"contactNumber",label:"Contact Number",render:r=>safeText(r.companyContactNumber,"?")},
+            {key:"email",label:"Email",render:r=>safeText(r.contacts?.find(c=>c.email)?.email,"?")},
+            {key:"businessType",label:"Business Type",render:r=>safeText(r.businessType,"?")},
+            {key:"firmType",label:"Firm Type",render:r=>safeText(r.firmType,"?")},
+            {key:"gstRange",label:"Range",render:r=>safeText(r.gstRange,"?")},
+            {key:"address",label:"Business Address",render:r=>safeText(billingAddressOf(r.addresses).address,"?")},
+            {key:"additionalAddress",label:"Additional Address",render:r=>safeText(r.address2,"?")},
+            {key:"area",label:"Area",render:r=>safeText(billingAddressOf(r.addresses).area,"?")},
+            {key:"city",label:"City",render:r=>safeText(billingAddressOf(r.addresses).city,"?")},
+            {key:"district",label:"District",render:r=>safeText(billingAddressOf(r.addresses).district,"?")},
+            {key:"state",label:"State",render:r=>safeText(billingAddressOf(r.addresses).state,"?")},
+            {key:"creditDays",label:"Credit Days",render:r=>safeText(r.creditDays,"?")},
+            {key:"creditLimit",label:"Credit Limit",render:r=>safeText(r.creditLimit,"?")},
+            {key:"graceDays",label:"Grace Days",render:r=>safeText(r.graceDays,"?")},
+            {key:"gstStatus",label:"GST Status",render:r=>safeText(r.gstStatus,"\u2014")},
+            {key:"eInvoiceStatus",label:"E-Invoice Status",render:r=>safeText(r.eInvoiceStatus,"\u2014")},
+            {key:"filingFrequency",label:"Filing Frequency",render:r=>safeText(r.filingFrequency,"\u2014")},
+            {key:"dealsInProducts",label:"Deals in Products",render:r=>safeText(r.dealsInProducts,"\u2014")},
+            {key:"annualTurnover",label:"Annual Turnover",render:r=>safeText(r.annualTurnover,"\u2014")},
+            {key:"shopSize",label:"Shop Size",render:r=>safeText(r.shopSize,"\u2014")},
+            {key:"category",label:"Category",render:r=>safeText(r.category,"\u2014")},
+            {key:"ownerPincode",label:"Owner Pincode",render:r=>safeText(r.ownerPincode,"\u2014")},
+            {key:"ownerAddress",label:"Owner Address",render:r=>safeText(r.ownerAddress,"\u2014")},
+            {key:"openingType",label:"Opening Type",render:r=>safeText(r.accountingProfile?.openingBalanceType,"\u2014")},
+            {key:"financialYear",label:"Financial Year",render:r=>safeText(r.accountingProfile?.financialYear,"\u2014")},
+            {key:"bankNames",label:"Banks",render:r=>safeText((r.bankDetails||[]).map(b=>b.bankName).filter(Boolean).join("; "),"\u2014")},
+            {key:"bankAccounts",label:"Bank Accounts",render:r=>safeText((r.bankDetails||[]).map(b=>b.accountNumber).filter(Boolean).join("; "),"\u2014")},
+            {key:"ifsc",label:"IFSC",render:r=>safeText((r.bankDetails||[]).map(b=>b.ifsc).filter(Boolean).join("; "),"\u2014")},
+            {key:"businessLatitude",label:"Latitude",render:r=>safeText(billingAddressOf(r.addresses).latitude,"\u2014")},
+            {key:"businessLongitude",label:"Longitude",render:r=>safeText(billingAddressOf(r.addresses).longitude,"\u2014")},
             {
               key: "status",
               label: "Status",
@@ -2058,18 +1994,20 @@ export function CustomerBulkReviewModal({
                       <td
                         key={field.key}
                         style={{
-                          minWidth: field.key.includes("address") ? 220 : 145,
+                          minWidth: field.key === "gstin" ? 260 : field.key.includes("address") ? 220 : 145,
                         }}
                       >
+                        <div className={field.key === "gstin" ? "gstInputRow gstNumberRow" : undefined}>
                         <BulkReviewInput
                           field={field}
                           value={row[field.key] ?? ""}
                           onChange={(value) => {
                             const next = field.key === "gstin" ? normalizeCustomerGstin(value) : value;
                             onChangeRow(index, field.key, next);
-                            if (field.key === "gstin" && next.length === 15) onChangeGst(index, next);
                           }}
                         />
+                        {field.key === "gstin" && <GstFetchButton gstin={row.gstin} onFetch={value => onChangeGst(index, value)}/>}
+                        </div>
                       </td>
                     ))}
                     <td>
@@ -2412,14 +2350,15 @@ function BulkCustomerExpandedForm({row, grades = [], setGrades, firmLocation = {
     updateBank(index,"ifsc",code);
     if (code.length === 11) lookupIfsc(index,code);
   };
-  const loadAssignment = async pin => {
+  const loadAssignment = async (pin,partyType=rowRef.current.partyType) => {
+    if (String(partyType).toUpperCase() === "CREDITOR") {setAssignment({users:[],requiresSelection:false,autoUserId:""});setForm(current=>({...current,salespersonId:""}));return;}
     const p = digits(pin).slice(0,6);
     if (p.length !== 6) {setAssignment({users:[],requiresSelection:false,autoUserId:""});return;}
     try {
       const result = await api(`/access/assignment-options?pincode=${p}`);
       if (rowRef.current.pincode !== p) return;
       setAssignment(result);
-      setForm(current => ({...current,salespersonId:result.autoUserId || ((result.users || []).some(user => String(user._id) === String(current.salespersonId)) ? current.salespersonId : "")}));
+      setForm(current => ({...current,salespersonId:String(current.partyType).toUpperCase() === "CREDITOR" ? "" : result.autoUserId || ((result.users || []).some(user => String(user._id) === String(current.salespersonId)) ? current.salespersonId : "")}));
     } catch (error) {setLocalMsg(error.message);}
   };
   const lookupPincode = async (kind,raw) => {
@@ -2479,24 +2418,20 @@ function BulkCustomerExpandedForm({row, grades = [], setGrades, firmLocation = {
     const gstin = normalizeCustomerGstin(raw);
     if (gstin.length !== 15) return;
     const sequence = ++gstSequence.current;
-    setLocalMsg("Searching Global Customer Registry, then GST API if needed...");
+    setLocalMsg("Fetching current GST details...");
     try {
-      const result = await lookupCustomerGst(gstin);
+      const result = await lookupCustomerGst(gstin, true);
       if (sequence !== gstSequence.current || normalizeCustomerGstin(rowRef.current.gstin) !== gstin) return;
       setForm(current => normalizeCustomerGstin(current.gstin) === gstin ? {...customerFormFromGst(current,result,gstin),_gstLookupDone:gstin} : current);
-      setLocalMsg(result.source === "GLOBAL_CUSTOMER_REGISTRY" ? "Customer details loaded from the Global Customer Registry." : "Customer details loaded from the GST API.");
+      setLocalMsg("GST details fetched and saved to the Global Customer Registry.");
     } catch (error) {if (sequence === gstSequence.current) setLocalMsg(error.message);}
   };
-  useEffect(() => {
-    const gstin = normalizeCustomerGstin(row.gstin);
-    if (gstin.length === 15 && row._gstLookupDone !== gstin) searchGst(gstin);
-    return () => {gstSequence.current++;};
-  },[row.gstin]);
+  useEffect(() => () => {gstSequence.current++;}, []);
   const captureGeo = () => navigator.geolocation ? navigator.geolocation.getCurrentPosition(position => change("geotagging",`${position.coords.latitude},${position.coords.longitude}`),error => setLocalMsg(error.message),{enableHighAccuracy:true}) : setLocalMsg("Geolocation not supported");
   const transportRequired = needsTransport(row.city,firmLocation.city);
   const deliveryMode = !row.city ? "PENDING" : transportRequired ? "OUTSIDE" : "LOCAL";
   return <>
-    {localMsg && <div className={`resultBanner ${/loaded|searching/i.test(localMsg) ? "good" : "bad"}`} role="status">{localMsg}</div>}
+    {localMsg && <div className={`resultBanner ${/loaded|fetching|saved/i.test(localMsg) ? "good" : "bad"}`} role="status">{localMsg}</div>}
     <CustomerFormFields form={form} setForm={setForm} change={change} edit={null} searchGst={searchGst}
       lookupPincode={lookupPincode} selectArea={selectArea} companyAreas={companyAreas} ownerAreas={ownerAreas}
       assignment={assignment} loadAssignment={loadAssignment} firmLocation={firmLocation} deliveryMode={deliveryMode}
@@ -2508,6 +2443,17 @@ function BulkCustomerExpandedForm({row, grades = [], setGrades, firmLocation = {
 }
 
 export function CustomerFormFields({form, setForm, change, edit, searchGst, lookupPincode, selectArea, companyAreas, ownerAreas, assignment, loadAssignment, firmLocation, deliveryMode, transportRequired, transporterBusy, transporterMatches, transporterMatchType, grades, setGrades, updateBank, changeBankIfsc, lookupIfsc, removeBank, addBank, captureGeo, autoFocusGst = true}) {
+  const [geoMessage,setGeoMessage]=useState({});
+  const lookupAddressGeo=async(kind)=>{
+    const key=kind==="business"?"address":"address2",prefix=kind==="business"?"business":"additional";
+    const address=form[key];if(!String(address||"").trim())return;
+    setGeoMessage(m=>({...m,[kind]:"Looking up coordinates..."}));
+    try{const result=await api("/reference/address-coordinates",{method:"POST",body:JSON.stringify({address,pincode:kind==="business"?form.pincode:form.additionalPincode||form.pincode})});
+      if(result.found)setForm(current=>current[key]===address?{...current,[prefix+"Latitude"]:String(result.latitude),[prefix+"Longitude"]:String(result.longitude)}:current);
+      setGeoMessage(m=>({...m,[kind]:result.found?(result.approximate?"Pincode area coordinates (approximate)":"Address coordinates loaded"):result.message}));
+    }catch(e){setGeoMessage(m=>({...m,[kind]:e.message}))}
+  };
+  const captureAddressGeo=kind=>navigator.geolocation?.getCurrentPosition(p=>{const prefix=kind==="business"?"business":"additional";setForm(current=>({...current,[prefix+"Latitude"]:String(p.coords.latitude),[prefix+"Longitude"]:String(p.coords.longitude)}));setGeoMessage(m=>({...m,[kind]:"Captured current device location"}))},e=>setGeoMessage(m=>({...m,[kind]:e.message})),{enableHighAccuracy:true});
   return <>
         <style>{`
    .customerCreateColumns{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;align-items:start;margin-bottom:16px}
@@ -2520,8 +2466,9 @@ export function CustomerFormFields({form, setForm, change, edit, searchGst, look
             <section className="panel">
               <div className="sectionLabel">Company Information</div>
               <div className="formGrid">
-                <label>
+                <label className="gstNumberField">
                   GSTIN *
+                  <div className="gstInputRow gstNumberRow">
                   <input
                     autoFocus={autoFocusGst}
                     value={form.gstin}
@@ -2531,14 +2478,15 @@ export function CustomerFormFields({form, setForm, change, edit, searchGst, look
                         .replace(/[^0-9A-Z]/g, "")
                         .slice(0, 15);
                       change("gstin", gstin);
-                      if (gstin.length === 15) searchGst(gstin);
                     }}
                     maxLength={15}
-                    placeholder="Enter 15-character GSTIN — auto lookup"
+                    placeholder="Enter 15-character GSTIN"
                     autoComplete="off"
                   />
+                  <GstFetchButton gstin={form.gstin} onFetch={searchGst}/>
+                  </div>
                   <small className="fieldHint">
-                    Searches the Global Customer Registry first, then the GST API when no customer is found.
+                    Click Fetch GST Details to load current details and save them to the Global Customer Registry.
                   </small>
                 </label>
                 <label>
@@ -2559,10 +2507,10 @@ export function CustomerFormFields({form, setForm, change, edit, searchGst, look
                   Party Type
                   <select
                     value={form.partyType}
-                    onChange={(e) => change("partyType", e.target.value)}
+                    onChange={(e) => {change("partyType", e.target.value);if(e.target.value === "CREDITOR") change("salespersonId", "");else if(form.pincode) loadAssignment(form.pincode,e.target.value);}}
                   >
-                    <option>DEBITOR</option>
-                    <option>CREDITOR</option>
+                    <option value="DEBITOR">Customer (Debtor) — buys from us</option>
+                    <option value="CREDITOR">Supplier (Creditor) — sells to us</option>
                     <option>ECOMMERCE</option>
                   </select>
                 </label>
@@ -2718,28 +2666,33 @@ export function CustomerFormFields({form, setForm, change, edit, searchGst, look
                   Business Address
                   <textarea
                     value={form.address}
-                    onChange={(e) => change("address", e.target.value)}
+                    onChange={(e) => {change("address", e.target.value);change("businessLatitude", "");change("businessLongitude", "");}}
+                    onBlur={()=>lookupAddressGeo("business")}
                   />
                   <small className="fieldHint">
                     Lat: {form.businessLatitude || "—"} · Long:{" "}
                     {form.businessLongitude || "—"}
                   </small>
                 </label>
+                <div className="coordinateFields"><label>Latitude<input aria-label="business latitude" type="number" min="-90" max="90" step="any" value={form.businessLatitude} onChange={e=>change("businessLatitude",e.target.value)}/></label><label>Longitude<input aria-label="business longitude" type="number" min="-180" max="180" step="any" value={form.businessLongitude} onChange={e=>change("businessLongitude",e.target.value)}/></label><button type="button" className="btn ghost" onClick={()=>captureAddressGeo("business")}>Capture Location</button><small>{geoMessage.business}</small></div>
                 <label>
                   Additional Address
                   <textarea
                     value={form.address2}
-                    onChange={(e) => change("address2", e.target.value)}
+                    onChange={(e) => {change("address2", e.target.value);change("additionalLatitude", "");change("additionalLongitude", "");}}
+                    onBlur={()=>lookupAddressGeo("additional")}
                   />
                   <small className="fieldHint">
                     Lat: {form.additionalLatitude || "—"} · Long:{" "}
                     {form.additionalLongitude || "—"}
                   </small>
                 </label>
+                <div className="coordinateFields"><label>Latitude<input aria-label="additional latitude" type="number" min="-90" max="90" step="any" value={form.additionalLatitude} onChange={e=>change("additionalLatitude",e.target.value)}/></label><label>Longitude<input aria-label="additional longitude" type="number" min="-180" max="180" step="any" value={form.additionalLongitude} onChange={e=>change("additionalLongitude",e.target.value)}/></label><button type="button" className="btn ghost" onClick={()=>captureAddressGeo("additional")}>Capture Location</button><small>{geoMessage.additional}</small></div>
               </div>
             </section>
             <section className="panel">
               <div className="sectionLabel">Assignment</div>
+              {String(form.partyType).toUpperCase() === "CREDITOR" ? <small className="fieldHint">Suppliers (creditors) sell goods to the company. No salesperson assignment is required.</small> : <>
               {form.pincode && !(assignment.users || []).length ? (
                 <div className="resultBanner bad">
                   Pincode <b>{form.pincode}</b> is not assigned to any Sales
@@ -2787,6 +2740,7 @@ export function CustomerFormFields({form, setForm, change, edit, searchGst, look
                   the correct salesperson for this customer.
                 </div>
               )}
+              </>}
             </section>
             <section className="panel">
               <div className="sectionLabel">Bank Accounts — IFSC First</div>
@@ -2902,64 +2856,12 @@ export function CustomerFormFields({form, setForm, change, edit, searchGst, look
                   />
                 </label>
                 <label>
-                  Aadhaar
-                  <input
-                    value={form.ownerAadhaar}
-                    onChange={(e) =>
-                      change(
-                        "ownerAadhaar",
-                        digits(e.target.value).slice(0, 12),
-                      )
-                    }
-                    placeholder={edit ? form.ownerAadhaarMasked : ""}
-                  />
-                </label>
-                <label>
-                  Owner PAN
-                  <input
-                    value={form.ownerPan}
-                    onChange={(e) =>
-                      change("ownerPan", e.target.value.toUpperCase())
-                    }
-                  />
-                </label>
-                <label>
                   Owner Pincode
                   <input
                     value={form.ownerPincode}
                     onChange={(e) => lookupPincode("owner", e.target.value)}
                     maxLength={6}
                   />
-                </label>
-                <label>
-                  Owner Area
-                  {ownerAreas.length > 1 ? (
-                    <select
-                      value={form.ownerArea}
-                      onChange={(e) => selectArea("owner", e.target.value)}
-                    >
-                      <option value="">Select Area</option>
-                      {ownerAreas.map((a, i) => (
-                        <option key={`${a.area}-${i}`} value={a.area}>
-                          {a.area}
-                        </option>
-                      ))}
-                    </select>
-                  ) : (
-                    <input value={form.ownerArea} readOnly />
-                  )}
-                </label>
-                <label>
-                  Owner City
-                  <input value={form.ownerCity} readOnly />
-                </label>
-                <label>
-                  Owner District
-                  <input value={form.ownerDistrict} readOnly />
-                </label>
-                <label>
-                  Owner State
-                  <input value={form.ownerState} readOnly />
                 </label>
                 <label className="span2">
                   Owner Address
@@ -3033,9 +2935,9 @@ export function CustomerFormFields({form, setForm, change, edit, searchGst, look
                         </div>
                       )}
                       {!transporterBusy && !transporterMatches.length && (form.pincode || form.city) && (
-                        <div className={transportRequired ? "resultBanner bad" : "resultBanner"} style={{ marginTop: 8 }}>
+                        <div className="resultBanner" style={{ marginTop: 8 }}>
                           No transporter is currently mapped. The system first checks the exact service pincode and, only if none is found, checks the city.
-                          {transportRequired ? " Add this pincode/city to a transporter before saving this outside-city customer." : ""}
+                          {" You can save the customer now. A serving transporter is required when creating a transport sales invoice."}
                         </div>
                       )}
                       <small className="fieldHint">

@@ -1,4 +1,6 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import {productEditorAccess} from "../lib/productNavigation.js";
+import React, { useEffect, useMemo, useRef, useState, Suspense } from "react";
+import PageLoading from "./PageLoading.jsx";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import {
   Bell,
@@ -54,6 +56,8 @@ const TRANSACTION_CREATE_SUBPAGES = {
 };
 
 function canViewPath(pageAccess = {}, path = "", sessionUser = null) {
+  const productAccess=productEditorAccess({...sessionUser,pageAccess},path);
+  if(productAccess!==null)return productAccess;
   if (path === CHEQUE_CONTROL_PATH) return canDiscoverChequeControl(sessionUser);
   const editMatch = /^\/dms\/transactions\/edit\/(receipts|payments)\/[^/]+$/.exec(path);
   if (editMatch) return mayEditPostedVoucher(sessionUser, editMatch[1]);
@@ -740,7 +744,7 @@ export default function AppShell({ children, appKey }) {
       </header>
 
       <main className="topNavContent">
-        <div className="content">{children}</div>
+        <div className="content"><Suspense fallback={<PageLoading />}>{children}</Suspense></div>
       </main>
       <ColumnStudio routeKey={location.pathname} />
     </div>

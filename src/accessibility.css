@@ -19,7 +19,7 @@
   /* Preserve larger KPI/total typography instead of shrinking it to the text minimum. */
   #root :is(.metricValue, .healthScore, .donutCenter strong, .bankSummaryStrip strong,
             .yearTarget strong, .summaryCards strong, .summaryCard strong, .oldDmsGrandTotal,
-            .oldDmsTotals .grand, .gst-stat strong, .insightCount, .invoiceGrandTotal) {
+            .oldDmsTotals .grand, .gst-stat strong, .insightCount, .invoiceGrandTotal, .priceMrp strong) {
     font-size: max(17pt, var(--ui-min-font)) !important;
     line-height: 1.2;
   }

@@ -7,6 +7,7 @@ import { getAppPathname } from "../lib/appLocation.js";
 const esc=v=>`"${String(v??"").replaceAll('"','""')}"`;
 
 export default function BulkTools({
+  inline=false,
   endpoint,
   fields=[],
   editFields,
@@ -98,7 +99,7 @@ export default function BulkTools({
   };
 
   return <>
-    <div className="bulkActionBar">
+    <div className={`bulkActionBar ${inline?"inlineBulkTools":""}`}>
       <div className="bulkActionLeft"><span className="selectionPill">{selectedIds.length} selected</span>{selectedIds.length>0&&<button className="btn ghost compactBtn" onClick={onClear}><X size={14}/>Clear</button>}</div>
       <div className="bulkActionRight">
         {allowUpload&&canCreate&&<>{canDownload&&<button className="btn ghost" onClick={downloadTemplate}><Download size={15}/>{templateLabel}</button>}<button className="btn ghost" disabled={busy} onClick={()=>input.current?.click()}><Upload size={15}/>{busy?"Working...":"Bulk Upload"}</button><input ref={input} hidden type="file" accept=".xlsx,.xls,.csv" onChange={e=>upload(e.target.files?.[0])}/></>}
@@ -112,7 +113,7 @@ export default function BulkTools({
       <div className="sectionHeader"><div><h3>Rejected / Not Uploaded Rows</h3><span className="tableSubText">These rows were not uploaded. Correct them and upload again.</span></div><button className="btn ghost" onClick={downloadRejected}><Download size={15}/>Download Error File ({failedRows.length})</button></div>
       <div className="tableWrap" style={{maxHeight:360}}><table><thead><tr><th>Row</th>{failedColumns.map(c=><th key={c.key}>{c.label}</th>)}<th>Error</th></tr></thead><tbody>{failedRows.map((row,i)=><tr key={`${row.row||i}-${i}`}><td>{row.row??"—"}</td>{failedColumns.map(c=><td key={c.key}>{String(row[c.key]??"")||"—"}</td>)}<td>{row.error||"Not uploaded"}</td></tr>)}</tbody></table></div>
     </section>}
-    {editOpen&&<section className="panel bulkEditPanel"><div className="formTitle"><div><h3>Bulk Edit {selectedIds.length} Record(s)</h3><span>Fill only the fields you want to change. Empty fields are ignored.</span></div><button className="iconBtn" onClick={()=>setEditOpen(false)}><X/></button></div><div className="formGrid dynamicForm">{editable.map(f=><BulkField key={f.key} field={f} value={changes[f.key]??""} onChange={v=>setChanges(x=>({...x,[f.key]:v}))}/>)}</div><div className="formActions"><button className="btn ghost" onClick={()=>setEditOpen(false)}>Cancel</button><button className="btn primary" disabled={busy||!Object.values(changes).some(v=>v!=="")} onClick={edit}>{busy?"Updating...":"Update Selected"}</button></div></section>}
+    {editOpen&&<div className={inline?"modalOverlay":""}><section className={`panel bulkEditPanel ${inline?"modalPanel":""}`}><div className="formTitle"><div><h3>Bulk Edit {selectedIds.length} Record(s)</h3><span>Fill only the fields you want to change. Empty fields are ignored.</span></div><button className="iconBtn" onClick={()=>setEditOpen(false)}><X/></button></div><div className="formGrid dynamicForm">{editable.map(f=><BulkField key={f.key} field={f} value={changes[f.key]??""} onChange={v=>setChanges(x=>({...x,[f.key]:v}))}/>)}</div><div className="formActions"><button className="btn ghost" onClick={()=>setEditOpen(false)}>Cancel</button><button className="btn primary" disabled={busy||!Object.values(changes).some(v=>v!=="")} onClick={edit}>{busy?"Updating...":"Update Selected"}</button></div></section></div>}
   </>;
 }
 

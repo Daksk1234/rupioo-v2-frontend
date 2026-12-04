@@ -1,3 +1,5 @@
+import {canPageAction} from "../config/permissionPageMap.js";
+import {isAdminUser} from "../lib/adminVisibility.js";
 import React, { useEffect, useMemo, useState, useCallback, useRef } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import {
@@ -442,7 +444,7 @@ Reason:`);
         };
       setAssignments(next);
       setMsg(
-        `Review ready: ${d.autoMatchedRows || 0} matched • ${d.unmatchedRows || 0} suspense • ${d.duplicateRows || 0} duplicates skipped • Running Balance calculated automatically${d.ignoredTemplateRows ? ` • ${d.ignoredTemplateRows} old template sample rows ignored` : ""}${d.ignoredOpeningRows ? ` • old opening row ignored` : ""}`,
+        `Review ready: ${d.autoMatchedRows || 0} matched • ${d.unmatchedRows || 0} suspense • all uploaded rows included • Running Balance calculated automatically${d.ignoredTemplateRows ? ` • ${d.ignoredTemplateRows} old template sample rows ignored` : ""}${d.ignoredOpeningRows ? ` • old opening row ignored` : ""}`,
       );
     } catch (e) {
       setError(apiErrorText(e));
@@ -615,10 +617,9 @@ Reason:`);
   const activeBank = banks.find(
     (b) => String(b.bankAccountId) === String(bankFilter),
   );
-  const bankOpening = activeBank
-    ? Math.abs(Number(activeBank.fyOpeningBalance ?? activeBank.openingBalance ?? 0)) *
-      ((activeBank.fyOpeningBalanceType ?? activeBank.openingBalanceType) === "DR" ? -1 : 1)
-    : 0;
+  // The API converts company-ledger opening DR/CR into a signed bank balance.
+  // Use that same value for the toolbar and exports as for running balances.
+  const bankOpening = Number(activeBank?.fyOpeningSignedBalance ?? 0);
   const downloadStatement = async (format, printWindow) => {
     if (!bankFilter) return setError("Choose one bank account first");
     setError("");
@@ -980,6 +981,10 @@ Reason:`);
                     for unresolved candidate matches when AI is configured. If
                     it is still uncertain, it keeps the row in{" "}
                     <b>Suspense Account</b> for review.
+                    {" "}Cash deposits are included as bank credits and matched
+                    to Company Cash-in-Hand (Contra) automatically. Enter the
+                    deposit amount in Credit and use CASH DEPOSIT in Remarks or
+                    CASH in Mode.
                   </span>
                 </div>
                 <div className="formActions">
@@ -1022,10 +1027,6 @@ Reason:`);
                   <div className={suspenseCount ? "warning" : ""}>
                     <small>Suspense</small>
                     <strong>{suspenseCount}</strong>
-                  </div>
-                  <div>
-                    <small>Duplicates Skipped</small>
-                    <strong>{preview.duplicateRows || 0}</strong>
                   </div>
                   <div>
                     <small>Closing Balance</small>

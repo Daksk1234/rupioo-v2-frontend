@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { createPortal } from "react-dom";
 import "../column-studio.css";
 import { getUser } from "../lib/api.js";
+import { observeTableChanges } from "../lib/observeTableChanges.js";
 
 const NORMALIZE = (text) => String(text || "").replace(/\s+/g, " ").trim();
 const essential = /(^#|^no\.?$|invoice|voucher|document|^date$|party|customer|supplier|name|status|total|amount|balance|^actions?$|^select$)/i;
@@ -31,19 +32,35 @@ function save(key, visible) {
   try { window.localStorage.setItem(key, JSON.stringify([...visible])); } catch { /* private browsing */ }
 }
 
-function apply(table, columns, visible) {
+function dispose(entry) {
+  if (entry.disposed) return;
+  entry.disposed = true;
+  entry.slot.remove();
+  // Synchronous unmount can flush the page's pending effects and re-enter this
+  // controller midway through a table update. Finish that update first.
+  queueMicrotask(() => entry.root.unmount());
+}
+
+function apply(table, columns, visible, changedRows) {
   if (!table.isConnected) return;
-  const rows = table.querySelectorAll(":scope > thead > tr, :scope > tbody > tr, :scope > tfoot > tr");
+  const rows = changedRows || table.querySelectorAll(":scope > thead > tr, :scope > tbody > tr, :scope > tfoot > tr");
   for (const row of rows) {
+    if (!row.isConnected || row.closest("table") !== table) continue;
     const cells = [...row.children].filter((node) => node.matches("th,td"));
     // Empty-state or summary rows using a spanning cell must remain readable.
     if (cells.some((cell) => cell.colSpan > 1 || cell.rowSpan > 1)) continue;
     if (cells.length !== columns.length) continue;
-    columns.forEach((col) => { cells[col.index].style.display = visible.has(col.key) ? "" : "none"; });
+    columns.forEach((col) => {
+      const display = visible.has(col.key) ? "" : "none";
+      if (cells[col.index].style.display !== display) cells[col.index].style.display = display;
+    });
   }
   const colgroup = table.querySelector(":scope > colgroup");
   if (colgroup && colgroup.children.length === columns.length) {
-    columns.forEach((col) => { colgroup.children[col.index].style.display = visible.has(col.key) ? "" : "none"; });
+    columns.forEach((col) => {
+      const display = visible.has(col.key) ? "" : "none";
+      if (colgroup.children[col.index].style.display !== display) colgroup.children[col.index].style.display = display;
+    });
   }
 }
 
@@ -108,17 +125,22 @@ export default function ColumnStudio({ routeKey = "" }) {
     const host = document.querySelector(".topNavContent");
     if (!host) return undefined;
     const created = new Map();
+    let active = true;
     const user = getUser();
     const userScope = `${user?.tenantKey || "tenant"}:${user?.id || user?._id || user?.sub || "user"}`;
-    const scan = () => {
-      for (const table of host.querySelectorAll("table")) {
+    const syncTable = (table) => {
+        if (!active) return;
         const columns = columnDetails(table);
-        if (!columns || table.closest("[data-column-studio-skip]")) continue;
+        if (!columns || table.closest("[data-column-studio-skip]")) {
+          const previous = created.get(table);
+          if (previous) { dispose(previous); created.delete(table); }
+          return;
+        }
         const signature = `${table.className || "table"}:${columns.map((col) => col.label).join("|")}`;
         const persistKey = `rupio:v2:columns:${userScope}:${routeKey}:${signature}`;
         let entry = created.get(table);
         if (entry && entry.signature !== signature) {
-          entry.root.unmount(); entry.slot.remove(); created.delete(table); entry = null;
+          dispose(entry); created.delete(table); entry = null;
         }
         if (!entry) {
           const slot = document.createElement("div");
@@ -144,17 +166,25 @@ export default function ColumnStudio({ routeKey = "" }) {
           root.render(<Controls columns={columns} initial={initial} persistKey={persistKey} onChange={(next) => { entry.visible = next; apply(table, columns, next); }}/>)
         }
         apply(table, entry.columns, entry.visible);
-      }
+    };
+    const removeDetached = () => {
       for (const [table, entry] of created) {
-        if (!table.isConnected) { entry.root.unmount(); entry.slot.remove(); created.delete(table); }
+        if (!host.contains(table)) { dispose(entry); created.delete(table); }
       }
     };
-    scan();
-    const observer = new MutationObserver(() => scan());
-    observer.observe(host, { childList: true, subtree: true });
+    const stopObserving = observeTableChanges(host, {
+      onTable: syncTable,
+      onRows(table, rows) {
+        const entry = created.get(table);
+        if (entry) apply(table, entry.columns, entry.visible, rows);
+        else syncTable(table);
+      },
+      onFlush: removeDetached,
+    });
     return () => {
-      observer.disconnect();
-      for (const entry of created.values()) { entry.root.unmount(); entry.slot.remove(); }
+      active = false;
+      stopObserving();
+      for (const entry of created.values()) dispose(entry);
       created.clear();
     };
   }, [routeKey]);

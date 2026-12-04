@@ -1,21 +1,18 @@
-import React, { useMemo } from "react";
+import React, { memo, useMemo } from "react";
 import StatusBadge from "./StatusBadge.jsx";
 
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 
-function valueText(row, column) {
-  if (column.render) return "";
-  const value = row?.[column.key];
-  if (value === null || value === undefined) return "";
-  return String(value);
-}
+const EMPTY_ROWS = [];
+const EMPTY_COLUMNS = [];
+const EMPTY_SELECTION = [];
 
-export default function DataTable({
-  columns = [],
-  rows = [],
+function DataTable({
+  columns = EMPTY_COLUMNS,
+  rows = EMPTY_ROWS,
   empty = "No records yet",
   selectable = false,
-  selectedIds = [],
+  selectedIds = EMPTY_SELECTION,
   onToggle,
   onToggleAll,
   rowId,
@@ -24,16 +21,23 @@ export default function DataTable({
   className = "",
   rowClassName,
 }) {
-  const selected = new Set(selectedIds.map(String));
+  const selected = useMemo(() => new Set(selectedIds.map(String)), [selectedIds]);
   const idOf = (row, index) => String(rowId ? rowId(row) : row._id || row.id || index);
   const all = rows.length > 0 && rows.every((row, index) => selected.has(idOf(row, index)));
 
   const smartColumns = useMemo(() => columns.map((column) => {
+    if (column.width) return { ...column, smartWidth: column.width };
     const labelLength = String(column.label || "").length;
-    const sample = rows.slice(0, 80).map((row) => valueText(row, column));
-    const maxLength = Math.max(labelLength, ...sample.map((value) => value.length), 6);
     const hasRenderedContent = Boolean(column.render);
-    const width = column.width || clamp((hasRenderedContent ? Math.max(labelLength, 12) : maxLength) * 7 + 26, 72, 340);
+    let maxLength = Math.max(labelLength, 6);
+    if (!hasRenderedContent) {
+      for (let index = 0; index < Math.min(rows.length, 80); index += 1) {
+        const value = rows[index]?.[column.key];
+        maxLength = Math.max(maxLength, value == null ? 0 : String(value).length);
+        if (maxLength * 7 + 26 >= 340) break;
+      }
+    }
+    const width = clamp((hasRenderedContent ? Math.max(labelLength, 12) : maxLength) * 7 + 26, 72, 340);
     return { ...column, smartWidth: width };
   }), [columns, rows]);
 
@@ -124,3 +128,5 @@ export default function DataTable({
     </div>
   );
 }
+
+export default memo(DataTable);

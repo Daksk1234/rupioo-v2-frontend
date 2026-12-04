@@ -1,0 +1,50 @@
+/* Keep the entire GST number readable beside the fetch action. */
+.gstNumberField,
+:is(.formGrid, .saFormGrid, .registerGrid) > label.gstNumberField {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
+.gstInputRow.gstNumberRow {
+  display: flex;
+  flex-flow: row wrap;
+  align-items: stretch;
+  gap: 10px;
+  width: 100%;
+}
+
+.gstInputRow.gstNumberRow > input {
+  flex: 1 0 26ch;
+  width: 100%;
+  min-width: min(100%, 26ch);
+  max-width: 100%;
+  min-height: 42px !important;
+  margin-top: 0 !important;
+  padding: 10px 12px !important;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 14px !important;
+  font-weight: 600;
+  letter-spacing: .025em;
+}
+
+.gstNumberRow > .gstLookupButton {
+  flex: 0 0 auto;
+  min-height: 42px;
+  padding: 10px 14px;
+  font-size: 12px;
+}
+
+.gstNumberField > small {
+  display: block;
+  margin-top: 6px;
+}
+
+@media (max-width: 520px) {
+  .gstInputRow.gstNumberRow > input {
+    flex-basis: 100%;
+  }
+
+  .gstNumberRow > .gstLookupButton {
+    width: 100%;
+  }
+}

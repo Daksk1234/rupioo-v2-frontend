@@ -1,3 +1,4 @@
+import {applyVariableDiscountsToOrder} from "../lib/variableDiscounts.js";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
@@ -214,6 +215,8 @@ export default function OrderControlCenter({ initialTab = "ORDERS" }) {
   const [dispatch, setDispatch] = useState(null);
   const [customers, setCustomers] = useState([]);
   const [products, setProducts] = useState([]);
+  const [slabRules,setSlabRules]=useState([]);
+  useEffect(()=>{api("/catalog/price-discount-rules").then(d=>setSlabRules((d.items||[]).filter(r=>r.basis==="QUANTITY").sort((a,b)=>a.code<b.code?-1:a.code>b.code?1:0))).catch(e=>setMsg(e.message))},[]);
   const [warehouses, setWarehouses] = useState([]);
   const [createOrder, setCreateOrder] = useState(null);
   const [createOrderLoading, setCreateOrderLoading] = useState(false);
@@ -447,7 +450,7 @@ export default function OrderControlCenter({ initialTab = "ORDERS" }) {
 
   const createOrderTotals = useMemo(() => {
     const rows = createOrder?.items || [];
-    return rows.reduce((sum, row) => {
+    const totals=rows.reduce((sum, row) => {
       const x = orderLine(row);
       sum.basic += x.basic;
       sum.discount += x.discount;
@@ -457,7 +460,9 @@ export default function OrderControlCenter({ initialTab = "ORDERS" }) {
       sum.qty += Math.max(0, Number(row.qty || 0));
       return sum;
     }, { basic: 0, discount: 0, taxable: 0, tax: 0, total: 0, qty: 0 });
-  }, [createOrder]);
+    const priced=applyVariableDiscountsToOrder(rows.map(row=>{const line=orderLine(row);return {qty:row.qty,taxable:line.taxable,gstRateSnapshot:row.gstRate}}),slabRules,{date:createOrder?.date,gradeCode:customers.find(c=>c.globalCustomerId===createOrder?.customerGlobalId)?.gradeCode||""});
+    return {...totals,discount:totals.discount+priced.variableDiscountTotal,taxable:Math.max(0,totals.taxable-priced.variableDiscountTotal),tax:priced.taxTotal,total:priced.grandTotal};
+  }, [createOrder,slabRules,customers]);
 
   const saveCreatedOrder = async () => {
     if (!createOrder) return;

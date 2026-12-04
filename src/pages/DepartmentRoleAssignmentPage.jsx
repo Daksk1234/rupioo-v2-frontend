@@ -47,7 +47,7 @@ function DepartmentDetails({department, canManage, onDeleted, onUpdated}) {
         if (!cancelled) {
           setData(assignment);
           setUsers(departmentUsers);
-          setDraft(sortedRoles(assignment.assigned || []).map(roleId));
+          setDraft(sortedRoles(assignment.assigned || []).filter(role => role.code !== "CUSTOMER").map(roleId));
         }
       } catch (error) {
         if (!cancelled) setLoadError(error.message);
@@ -59,9 +59,11 @@ function DepartmentDetails({department, canManage, onDeleted, onUpdated}) {
   }, [did, reload]);
 
   const roles = data?.roles || [];
-  const assigned = sortedRoles(data?.assigned || []);
+  const rawAssigned = sortedRoles(data?.assigned || []);
+  const assigned = rawAssigned.filter(role => role.code !== "CUSTOMER");
+  const hasLegacyCustomerRole = rawAssigned.length !== assigned.length;
   const draftRows = draft.map(id => roles.find(role => roleId(role) === id)).filter(Boolean);
-  const available = roles.filter(role => active(role) && (!role.departmentId || roleId(role.departmentId) === did) && !draft.includes(roleId(role)));
+  const available = roles.filter(role => role.code !== "CUSTOMER" && active(role) && (!role.departmentId || roleId(role.departmentId) === did) && !draft.includes(roleId(role)));
   const byId = useMemo(() => new Map(users.map(user => [roleId(user), user])), [users]);
   const userHasRole = (user, role) => Boolean(role) && (roleId(user.roleId) === roleId(role) || (!user.roleId && user.role === role.code));
   const usersForRole = role => users.filter(user => userHasRole(user, role));
@@ -70,11 +72,10 @@ function DepartmentDetails({department, canManage, onDeleted, onUpdated}) {
     return matchesRole && `${user.name || ""} ${user.mobile || ""} ${user.email || ""}`.toLowerCase().includes(userSearch.toLowerCase());
   });
   const canDelete = canManage && department.canDelete === true && department.isMasterTemplate === false;
-  const changed = draft.join("|") !== assigned.map(roleId).join("|");
+  const changed = hasLegacyCustomerRole || draft.join("|") !== assigned.map(roleId).join("|");
 
   const changeRank = (id, rank) => {
     const next = moveRoleToRank(draftRows, id, rank);
-    if (next.findIndex(role => roleId(role) === id) !== rank - 1) return setNotice({error: true, text: "SALES_PERSON needs a rank immediately below it for CUSTOMER."});
     const error = hierarchyError(next, roles);
     if (error) return setNotice({error: true, text: error});
     setDraft(next.map(roleId));
@@ -83,20 +84,11 @@ function DepartmentDetails({department, canManage, onDeleted, onUpdated}) {
 
   const addRole = id => {
     if (!id) return;
-    const next = [...draftRows, roles.find(role => roleId(role) === id)];
-    const add = code => {
-      const required = roles.find(role => role.code === code && active(role));
-      if (required && !next.some(role => roleId(role) === roleId(required)) && (!required.departmentId || roleId(required.departmentId) === did)) next.push(required);
-    };
-    if (next.some(role => role.code === "CUSTOMER")) add("SALES_PERSON");
-    if (next.some(role => role.code === "SALES_PERSON")) { add("SALES_MANAGER"); add("CUSTOMER"); }
-    const manager = next.find(role => role.code === "SALES_MANAGER");
-    const salesperson = next.find(role => role.code === "SALES_PERSON");
-    const customer = next.find(role => role.code === "CUSTOMER");
-    if (manager && salesperson && next.indexOf(manager) > next.indexOf(salesperson)) {
-      next.splice(next.indexOf(manager), 1); next.splice(next.indexOf(salesperson), 0, manager);
-    }
-    if (customer && salesperson) { next.splice(next.indexOf(customer), 1); next.splice(next.indexOf(salesperson) + 1, 0, customer); }
+    const role = roles.find(role => roleId(role) === id);
+    if (!role || role.code === "CUSTOMER") return;
+    const next = [...draftRows, role];
+    const salesperson = next.find(row => row.code === "SALES_PERSON");
+    if (salesperson) { next.splice(next.indexOf(salesperson), 1); next.push(salesperson); }
     const error = hierarchyError(next, roles);
     if (error) return setNotice({error: true, text: error});
     setDraft(next.map(roleId)); setNotice(null);
@@ -136,6 +128,7 @@ function DepartmentDetails({department, canManage, onDeleted, onUpdated}) {
         {!editing && department.isMasterTemplate !== false && <span className="dra-protected" title="Departments created by MASTER cannot be deleted by a superadmin"><ShieldCheck size={15}/>MASTER department</span>}
       </div>}
     </div>
+    {hasLegacyCustomerRole && <p className="dra-save-note">The old CUSTOMER rank is no longer needed. Edit and save the hierarchy once to remove that rank; customer records and salesperson assignments remain unchanged.</p>}
     {notice && <div className={`dra-notice ${notice.error ? "error" : "success"}`} role={notice.error ? "alert" : "status"}>{notice.text}</div>}
     {loading ? <div className="dra-empty" role="status">Loading hierarchy and users…</div> : loadError ? <div className="dra-empty"><p role="alert">{loadError}</p><button type="button" className="btn ghost" onClick={() => setReload(value => value + 1)}>Try again</button></div> : <>
       {confirmDelete && <div className="dra-delete-confirm" role="alert"><div><strong>Delete {department.name}?</strong><p>The department will be deactivated. Departments with users must be emptied first.</p></div><div className="dra-actions"><button type="button" className="btn ghost" disabled={busy} onClick={() => setConfirmDelete(false)}>Cancel</button><button type="button" className="btn danger" disabled={busy} onClick={removeDepartment}>{busy ? "Deleting…" : "Delete department"}</button></div></div>}

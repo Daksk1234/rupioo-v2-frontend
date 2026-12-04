@@ -17,9 +17,12 @@ import {
   WalletCards,
   X,
 } from "lucide-react";
-import { api, apiBlob, getUser, updateSessionUser } from "../lib/api.js";
+import { api, getUser, updateSessionUser } from "../lib/api.js";
 import { saveWithGstTenantDecision } from "../lib/gstTenantMigration.js";
 import { useGstTenantMigrationDialog } from "../components/GstTenantMigrationDialog.jsx";
+import GstFetchButton from "../components/GstFetchButton.jsx";
+import {profileEditPayload,withInvoiceAsset} from "../lib/companyInvoiceAssets.js";
+import {usePrivateImagePreview} from "../lib/usePrivateImagePreview.js";
 import { bankDetailsFromIfsc, fetchGstCompany, fetchIfscCompany, fetchPincodeCompany, gstCompanyFields, pincodeCompanyFields } from "../lib/companyLookup.js";
 import "../profile-bank.css";
 
@@ -44,8 +47,8 @@ export default function SuperadminProfilePage() {
   const [passwordForm, setPasswordForm] = useState(emptyPassword);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
-  const [logoPreview, setLogoPreview] = useState("");
-  const [signaturePreview, setSignaturePreview] = useState("");
+  const {url:logoPreview,error:logoPreviewError,retry:retryLogoPreview}=usePrivateImagePreview(data?.company?.logoFileId);
+  const {url:signaturePreview,error:signaturePreviewError,retry:retrySignaturePreview}=usePrivateImagePreview(data?.company?.signatureFileId);
   const [assetBusy, setAssetBusy] = useState("");
   const [gstLoading, setGstLoading] = useState(false);
   const [pinLoading, setPinLoading] = useState(false);
@@ -114,34 +117,6 @@ export default function SuperadminProfilePage() {
     load();
   }, []);
 
-  useEffect(() => {
-    let active = true;
-    const urls = [];
-
-    const loadAssetPreview = async (fileId, setter) => {
-      if (!fileId) {
-        setter("");
-        return;
-      }
-      try {
-        const { blob } = await apiBlob(`/files/${fileId}`);
-        if (!active) return;
-        const url = URL.createObjectURL(blob);
-        urls.push(url);
-        setter(url);
-      } catch (_) {
-        if (active) setter("");
-      }
-    };
-
-    loadAssetPreview(data?.company?.logoFileId, setLogoPreview);
-    loadAssetPreview(data?.company?.signatureFileId, setSignaturePreview);
-
-    return () => {
-      active = false;
-      urls.forEach((url) => URL.revokeObjectURL(url));
-    };
-  }, [data?.company?.logoFileId, data?.company?.signatureFileId]);
 
   const subscription = data?.subscription || {};
   const company = data?.company || {};
@@ -174,7 +149,6 @@ export default function SuperadminProfilePage() {
   const changeGstin = (raw) => {
     const gstin = String(raw || "").toUpperCase().replace(/[^0-9A-Z]/g, "").slice(0,15);
     setForm((current) => ({ ...current, gstin, gstVerified:false }));
-    if (gstin.length === 15) lookupGst(gstin);
   };
 
   const lookupPincode = async (value) => {
@@ -227,7 +201,7 @@ export default function SuperadminProfilePage() {
       const saved = await saveWithGstTenantDecision({
         path: "/profile",
         method: "PUT",
-        payload: {...form, financialYears: years},
+        payload: {...profileEditPayload(form), financialYears: years},
         askDecision: askGstTenantMigration,
         currentGstin: company.gstin || user.tenantKey || "",
         currentTenantKey: company.tenantKey || user.tenantKey || "",
@@ -330,19 +304,12 @@ export default function SuperadminProfilePage() {
     }
   };
 
-  const persistInvoiceAsset = async (field, fileId) => {
-    const result = await api("/profile", {
-      method: "PUT",
-      body: JSON.stringify({ [field]: fileId || "" }),
-    });
-    setData(result);
-    setForm((current) => ({ ...current, [field]: fileId || "" }));
+  const applyInvoiceAsset = (field, result) => {
+    setData(current=>({...current,company:withInvoiceAsset(current?.company || {},field,result.company)}));
+    setForm(current=>withInvoiceAsset(current,field,result.company));
     updateSessionUser({
-      ...result.user,
-      companyProfile: result.company,
-      plan: result.plan,
+      companyProfile:withInvoiceAsset(getUser()?.companyProfile || {},field,result.company),
     });
-    return result;
   };
 
   const uploadInvoiceAsset = async (file, field) => {
@@ -360,15 +327,9 @@ export default function SuperadminProfilePage() {
 
       const fd = new FormData();
       fd.append("file", file);
-      fd.append("module", "DMS");
-      fd.append("entityType", "COMPANY_PROFILE");
-      fd.append("entityId", String(company?._id || company?.tenantKey || "COMPANY"));
-      fd.append("access", "PRIVATE");
-      const meta = await api("/files/upload", { method: "POST", body: fd });
-      const fileId = meta.fileId || "";
-      if (!fileId) throw new Error("Upload completed but file ID was not returned");
-
-      await persistInvoiceAsset(field, fileId);
+      fd.append("field", field);
+      const result = await api("/profile/invoice-assets", { method: "POST", body: fd });
+      applyInvoiceAsset(field, result);
       setMessage(
         field === "logoFileId"
           ? "Company logo uploaded and saved. It will now appear on invoices."
@@ -386,7 +347,8 @@ export default function SuperadminProfilePage() {
     setError("");
     setAssetBusy(field);
     try {
-      await persistInvoiceAsset(field, "");
+      const result = await api("/profile/invoice-assets", {method:"PATCH",body:JSON.stringify({field,remove:true})});
+      applyInvoiceAsset(field, result);
       setMessage(field === "logoFileId" ? "Company logo removed from invoice settings." : "Authorized signature removed from invoice settings.");
     } catch (e) {
       setError(e.message);
@@ -570,17 +532,18 @@ export default function SuperadminProfilePage() {
 
         <section className="panel profileCard profileWide">
           <h3><ReceiptIndianRupee size={16}/>Invoice Print Template</h3>
-          <p style={{margin:"0 0 14px", color:"var(--muted, #667085)", fontSize:13}}>Upload the company logo and authorized signature here. They are saved immediately and used by the Master Invoice Template.</p>
+          <p style={{margin:"0 0 14px", color:"var(--muted, #667085)", fontSize:13}}>Upload once to save the company logo and authorized signature in the database. They stay saved across sign-ins and server restarts and are used automatically on invoices until you replace or remove them.</p>
 
           <div style={{display:"grid", gridTemplateColumns:"repeat(auto-fit,minmax(280px,1fr))", gap:14, marginBottom:16}}>
             <div style={{border:"1px solid var(--line, #e4e7ec)", borderRadius:12, padding:14}}>
               <div style={{display:"flex", justifyContent:"space-between", gap:12, alignItems:"center", marginBottom:10}}>
                 <div><strong>Company Logo</strong><div style={{fontSize:12, color:"var(--muted, #667085)", marginTop:3}}>PNG/JPG/WebP • Max 5 MB</div></div>
-                <span className={company.logoFileId ? "statusBadge good" : "statusBadge warn"}>{company.logoFileId ? "UPLOADED" : "NOT UPLOADED"}</span>
+                <span className={company.logoFileId && !logoPreviewError ? "statusBadge good" : "statusBadge warn"}>{logoPreviewError ? "IMAGE UNAVAILABLE" : company.logoFileId ? "UPLOADED" : "NOT UPLOADED"}</span>
               </div>
               <div style={{height:100, border:"1px dashed var(--line, #d0d5dd)", borderRadius:10, display:"flex", alignItems:"center", justifyContent:"center", background:"var(--soft, #f8fafc)", marginBottom:12, overflow:"hidden"}}>
                 {logoPreview ? <img src={logoPreview} alt="Company logo preview" style={{maxWidth:"100%", maxHeight:"92px", objectFit:"contain"}}/> : <span style={{fontSize:12, color:"var(--muted, #667085)"}}>Logo preview</span>}
               </div>
+              {logoPreviewError && <div role="alert" className="resultBanner bad">{logoPreviewError}<button type="button" className="btn ghost" onClick={retryLogoPreview}>Retry preview</button></div>}
               <div style={{display:"flex", gap:8, flexWrap:"wrap"}}>
                 <label className="btn primary" style={{cursor:assetBusy === "logoFileId" ? "wait" : "pointer", margin:0}}>
                   <UploadCloud size={14}/>{assetBusy === "logoFileId" ? "Uploading..." : company.logoFileId ? "Replace Logo" : "Upload Logo"}
@@ -593,11 +556,12 @@ export default function SuperadminProfilePage() {
             <div style={{border:"1px solid var(--line, #e4e7ec)", borderRadius:12, padding:14}}>
               <div style={{display:"flex", justifyContent:"space-between", gap:12, alignItems:"center", marginBottom:10}}>
                 <div><strong>Authorized Signature</strong><div style={{fontSize:12, color:"var(--muted, #667085)", marginTop:3}}>Transparent PNG preferred • Max 5 MB</div></div>
-                <span className={company.signatureFileId ? "statusBadge good" : "statusBadge warn"}>{company.signatureFileId ? "UPLOADED" : "NOT UPLOADED"}</span>
+                <span className={company.signatureFileId && !signaturePreviewError ? "statusBadge good" : "statusBadge warn"}>{signaturePreviewError ? "IMAGE UNAVAILABLE" : company.signatureFileId ? "UPLOADED" : "NOT UPLOADED"}</span>
               </div>
               <div style={{height:100, border:"1px dashed var(--line, #d0d5dd)", borderRadius:10, display:"flex", alignItems:"center", justifyContent:"center", background:"var(--soft, #f8fafc)", marginBottom:12, overflow:"hidden"}}>
                 {signaturePreview ? <img src={signaturePreview} alt="Authorized signature preview" style={{maxWidth:"100%", maxHeight:"92px", objectFit:"contain"}}/> : <span style={{fontSize:12, color:"var(--muted, #667085)"}}>Signature preview</span>}
               </div>
+              {signaturePreviewError && <div role="alert" className="resultBanner bad">{signaturePreviewError}<button type="button" className="btn ghost" onClick={retrySignaturePreview}>Retry preview</button></div>}
               <div style={{display:"flex", gap:8, flexWrap:"wrap"}}>
                 <label className="btn primary" style={{cursor:assetBusy === "signatureFileId" ? "wait" : "pointer", margin:0}}>
                   <UploadCloud size={14}/>{assetBusy === "signatureFileId" ? "Uploading..." : company.signatureFileId ? "Replace Signature" : "Upload Signature"}
@@ -638,7 +602,7 @@ export default function SuperadminProfilePage() {
           <section className="panel modalPanel wideModal profileModal">
             <div className="formTitle"><div><h3>Edit Superadmin Profile</h3><span>GSTIN, PAN and legal constitution remain protected.</span></div><button className="iconBtn" onClick={() => setEditing(false)}><X/></button></div>
             <div className="formGrid compactGrid">
-              <label>GSTIN<div className="lookupSelectRow"><input value={form.gstin || ""} onChange={e=>changeGstin(e.target.value)} maxLength={15}/>{gstLoading&&<span>Fetching…</span>}</div><small>GST details auto-fetch at 15 characters. If GSTIN changes, you will choose whether all company data should move to the new GST tenantKey.</small></label>
+              <label className="gstNumberField">GSTIN<div className="gstInputRow gstNumberRow"><input value={form.gstin || ""} disabled={gstLoading} onChange={e=>changeGstin(e.target.value)} maxLength={15}/><GstFetchButton gstin={form.gstin} busy={gstLoading} onFetch={lookupGst}/></div><small>Fetch GST Details saves the latest details to the Global Customer Registry. If GSTIN changes, you will choose whether all company data should move to the new GST tenantKey when saving the profile.</small></label>
               <label>Name<input value={form.name || ""} onChange={e => setForm({...form,name:e.target.value})}/></label>
               <label>Email<input type="email" value={form.email || ""} onChange={e => setForm({...form,email:e.target.value})}/></label>
               <label>Mobile<input value={form.mobile || ""} onChange={e => setForm({...form,mobile:e.target.value})}/></label>
@@ -666,8 +630,8 @@ export default function SuperadminProfilePage() {
               <label>Cheque Bounce Charge (₹)<input type="number" min="0" max="100000" step="0.01" value={form.chequeBounceCharge ?? 0} onChange={e => setForm({...form,chequeBounceCharge:e.target.value})}/><small>Charged to the customer only after the bank confirms that a cheque is bounced and Accounts posts the bounce entry.</small></label>
               <label>Overdue Days<input type="number" min="1" max="3650" value={form.stockOverdueDays || 60} onChange={e => setForm({...form,stockOverdueDays:Number(e.target.value)})}/><small>Products with no purchase or sale for this many days appear in OVERDUE.</small></label>
               <label>Dead Stock Days<input type="number" min="1" max="3650" value={form.deadStockDays || 180} onChange={e => setForm({...form,deadStockDays:Number(e.target.value)})}/><small>Products with no purchase or sale for this many days appear in DEAD STOCK.</small></label>
-              <label>Company Logo<div className="lookupSelectRow"><input value={form.logoFileId || ""} readOnly placeholder="Not uploaded"/><label className="btn ghost" style={{cursor:"pointer"}}><UploadCloud size={14}/>Upload<input type="file" accept="image/*" hidden onChange={e=>uploadInvoiceAsset(e.target.files?.[0],"logoFileId")}/></label></div></label>
-              <label>Authorized Signature<div className="lookupSelectRow"><input value={form.signatureFileId || ""} readOnly placeholder="Not uploaded"/><label className="btn ghost" style={{cursor:"pointer"}}><UploadCloud size={14}/>Upload<input type="file" accept="image/*" hidden onChange={e=>uploadInvoiceAsset(e.target.files?.[0],"signatureFileId")}/></label></div></label>
+              <label>Company Logo<div className="lookupSelectRow"><input value={form.logoFileId || ""} readOnly placeholder="Not uploaded"/><label className="btn ghost" style={{cursor:"pointer"}}><UploadCloud size={14}/>Upload<input type="file" accept="image/png,image/jpeg,image/webp" hidden disabled={!!assetBusy} onChange={e=>uploadInvoiceAsset(e.target.files?.[0],"logoFileId")}/></label></div></label>
+              <label>Authorized Signature<div className="lookupSelectRow"><input value={form.signatureFileId || ""} readOnly placeholder="Not uploaded"/><label className="btn ghost" style={{cursor:"pointer"}}><UploadCloud size={14}/>Upload<input type="file" accept="image/png,image/jpeg,image/webp" hidden disabled={!!assetBusy} onChange={e=>uploadInvoiceAsset(e.target.files?.[0],"signatureFileId")}/></label></div></label>
               <label className="wideField">Registered Address<textarea value={form.registeredAddress || ""} onChange={e => setForm({...form,registeredAddress:e.target.value})}/></label>
               <label className="wideField">Invoice Terms & Conditions<textarea value={form.invoiceTerms || ""} onChange={e => setForm({...form,invoiceTerms:e.target.value})}/></label>
             </div>

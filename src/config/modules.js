@@ -156,6 +156,7 @@ export const nav = {
           "Global Customer Registry",
           ContactRound,
           "GSTIN/PAN/Aadhaar identity, contacts and global health",
+          "global-customers",
         ),
         p(
           "/master/transporters",
@@ -278,6 +279,7 @@ export const nav = {
     {
       group: "Sales",
       items: [
+        p('/dms/promotional-activities','Promotional Activities',Activity,'Activities, reward setup and customer achievement','promotional-activities'),
         p(
           "/dms/quotation",
           "Quotation",

@@ -1,3 +1,7 @@
+import {productGstRateOnDate} from "../lib/productGstRate.js";
+import useInvoiceHsnRates from "../lib/useInvoiceHsnRates.js";
+import {FormLayoutControls} from "../components/FormLayout.jsx";
+import {fetchInvoiceAdjustmentMasters} from "../lib/invoiceAdjustmentMasters.js";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
@@ -19,9 +23,10 @@ import EditMasterLink from "../components/EditMasterLink.jsx";
 import CreateLookupButton from "../components/CreateLookupButton.jsx";
 import { api, getUser } from "../lib/api.js";
 import { fetchTransactionParties, partyGstin, partyOptionLabel } from "../lib/partyDirectory.js";
-import { buildInvoiceTaxSummary, calculateOldDmsLanded, computeInvoiceAdjustments } from "../lib/invoiceAdjustments.js";
+import { buildInvoiceTaxSummary, calculateOldDmsLanded, computeInvoiceAdjustments, calculateInvoiceLine, restoreInvoiceAdjustments } from "../lib/invoiceAdjustments.js";
 import { currentFinancialYear, financialYearFromDate, financialYearOptions, initialDateForFinancialYear, localToday } from "../lib/financialYear.js";
 import { monthBounds } from "../lib/periodFilters.js";
+import {purchaseTaxTreatment,purchaseCostsForTotal,purchaseTaxSplit as savedPurchaseTaxSplit} from "../lib/purchaseInvoiceRules.js";
 
 const round2 = (n) => Number((Number(n) || 0).toFixed(2));
 const money = (n) => `₹${Number(n || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -69,25 +74,6 @@ const newRow = () => ({
   lineTotal: 0,
 });
 
-const MASTER_KEY = "rupio_sales_invoice_adjustment_masters_v1";
-const DEFAULT_MASTERS = [
-  { id: "disc-scheme", type: "Discount", title: "Scheme Discount", method: "Percentage", value: 0, active: true },
-  { id: "disc-cash", type: "Discount", title: "Cash Discount", method: "Percentage", value: 0, active: true },
-  { id: "disc-monthly", type: "Discount", title: "Monthly Offer Discount", method: "Percentage", value: 0, active: true },
-  { id: "charge-freight", type: "Charges", title: "Freight", method: "Amount", value: 0, active: true },
-  { id: "charge-packing", type: "Charges", title: "Packing Charges", method: "Amount", value: 0, active: true },
-  { id: "charge-handling", type: "Charges", title: "Handling Charges", method: "Amount", value: 0, active: true },
-];
-const readMasters = () => {
-  try {
-    const parsed = JSON.parse(window.localStorage.getItem(MASTER_KEY) || "null");
-    if (Array.isArray(parsed) && parsed.length) return parsed;
-  } catch {}
-  return DEFAULT_MASTERS;
-};
-const writeMasters = (rows) => {
-  try { window.localStorage.setItem(MASTER_KEY, JSON.stringify(rows)); } catch {}
-};
 const newAdjustment = (type, master) => ({
   id: `${type}-${Date.now()}-${Math.random()}`,
   masterId: master?.id || "",
@@ -114,6 +100,7 @@ export default function PurchaseInvoicePage({ embedded = false, batchIndex = 1, 
 
   const sessionUser = getUser();
   const [products, setProducts] = useState([]);
+  const [entryContext,setEntryContext] = useState({companyGstin:sessionUser?.companyProfile?.gstin || "",companyState:sessionUser?.companyProfile?.state || "",warehouses:[]});
   const [parties, setParties] = useState([]);
   const [invoices, setInvoices] = useState([]);
   const [rows, setRows] = useState([newRow()]);
@@ -150,10 +137,10 @@ export default function PurchaseInvoicePage({ embedded = false, batchIndex = 1, 
     setExtraInvoiceKeys((list) => list.filter((item) => item !== key));
   }, []);
 
-  const [adjustmentMasters, setAdjustmentMasters] = useState(() => readMasters());
+  const [adjustmentMasters, setAdjustmentMasters] = useState([]);
   const [selectedAdjustmentMaster, setSelectedAdjustmentMaster] = useState({ Discount: "", Charges: "" });
   const [adjustments, setAdjustments] = useState([]);
-  const [adjustmentMasterEditor, setAdjustmentMasterEditor] = useState(null);
+
 
   const [header, setHeader] = useState({
     invoiceNo: "",
@@ -180,8 +167,7 @@ export default function PurchaseInvoicePage({ embedded = false, batchIndex = 1, 
   const recalc = (row) => {
     const qty = Number(row.qty || 0);
     const rate = Number(row.rate || 0);
-    const taxable = round2(qty * rate);
-    const tax = round2(taxable * Number(row.gstRate || 0) / 100);
+    const { taxable, tax } = calculateInvoiceLine({ qty, rate, gstRate: row.gstRate });
     return {
       ...row,
       grossQty: Number(row.qtyInBag || 0) > 0 ? round2(qty / Number(row.qtyInBag || 1)) : qty,
@@ -191,20 +177,24 @@ export default function PurchaseInvoicePage({ embedded = false, batchIndex = 1, 
     };
   };
 
+  useInvoiceHsnRates({rows,date:header.date,setRows,recalc,onError:setMsg});
+
   const load = async () => {
     try {
       const invoiceYears = !createMode ? (listFy === "ALL" ? buildFinancialYears(10) : [listFy]) : [fy];
       const invoicePromise = Promise.all(invoiceYears.map((year) =>
         fetchAllPaged(`/transactions/purchase-invoices?financialYear=${encodeURIComponent(year)}${!createMode && listFy !== "ALL" && periodType === "MONTHLY" ? `&fromDate=${monthBounds(listFy, selectedMonth).startDate}&toDate=${monthBounds(listFy, selectedMonth).endDate}` : ""}`, 100).catch(() => [])
       )).then((groups) => groups.flat());
-      const [p, partyList, inv] = await Promise.all([
+      const [p, partyList, inv, context] = await Promise.all([
         fetchAllPaged("/products?status=ACTIVE", 100),
         fetchTransactionParties(200),
         invoicePromise,
+        api("/reference/purchase-entry-context"),
       ]);
       setProducts(p);
       setParties(partyList);
       setInvoices(inv);
+      setEntryContext(context);
     } catch (e) {
       setMsg(e.message || "Could not load purchase invoice data");
     }
@@ -242,7 +232,9 @@ export default function PurchaseInvoicePage({ embedded = false, batchIndex = 1, 
           productName: item.nameSnapshot || "",
           sku: item.sku || "",
           mrpSnapshot: Number(item.mrpSnapshot || 0),
-          warehouseName: "",
+          warehouseId:item.warehouseId || "",
+          warehouseName:item.warehouseNameSnapshot || "",
+          landedRateOverride:item.landedRateOverride,
           hsnCode: item.hsnSnapshot || "",
           grossUnit: item.packingUnit || item.unit || "PCS",
           grossQty: Number(item.grossQty ?? (Number(item.qtyInBag || 0) > 0 ? Number(item.qty || 0) / Number(item.qtyInBag || 1) : item.qty || 0)),
@@ -258,22 +250,7 @@ export default function PurchaseInvoicePage({ embedded = false, batchIndex = 1, 
       // Keep the exact Discount/Charges method and value used when the invoice
       // was created. Without this, a 10% discount was reloaded as a fixed-amount
       // discount, so changing quantity/basic value during Edit produced wrong totals.
-      const savedAdjustments = Array.isArray(inv.adjustments)
-        ? inv.adjustments
-            .filter((row) => /discount|charge/i.test(String(row?.type || "")))
-            .map((row, index) => ({
-              id: row.id || `existing-adjustment-${inv._id}-${index}`,
-              masterId: row.masterId || "",
-              type: /discount/i.test(String(row.type || "")) ? "Discount" : "Charges",
-              title: row.title || (/discount/i.test(String(row.type || "")) ? "Bill Discount" : "Other Charges"),
-              method: /percent/i.test(String(row.method || "")) ? "Percentage" : "Amount",
-              value: Number(row.value || 0),
-            }))
-        : [];
-      const restored = savedAdjustments.length ? savedAdjustments : [];
-      if (!savedAdjustments.length && Number(inv.billDiscount || 0) > 0) restored.push(newAdjustment("Discount", { id: `existing-discount-${inv._id}`, title: "Bill Discount", method: "Amount", value: Number(inv.billDiscount || 0) }));
-      if (!savedAdjustments.length && Number(inv.otherCharges || 0) > 0) restored.push(newAdjustment("Charges", { id: `existing-charge-${inv._id}`, title: "Other Charges", method: "Amount", value: Number(inv.otherCharges || 0) }));
-      setAdjustments(restored);
+      setAdjustments(restoreInvoiceAdjustments(inv));
       setSelectedAdjustmentMaster({ Discount: "", Charges: "" });
       setMsg("");
     } catch (e) {
@@ -290,7 +267,8 @@ export default function PurchaseInvoicePage({ embedded = false, batchIndex = 1, 
       if (!product) return row;
       return {
         ...row,
-        warehouseName: product.warehouseName || product.warehouse?.name || product.warehouse?.warehouseName || row.warehouseName || "",
+        warehouseId:row.warehouseId || product.warehouseId || "",
+        warehouseName: row.warehouseName || product.warehouseName || product.warehouse?.name || product.warehouse?.warehouseName || "",
         productName: row.productName || product.name || "",
       };
     }));
@@ -314,13 +292,14 @@ export default function PurchaseInvoicePage({ embedded = false, batchIndex = 1, 
       try {
         const detail = await api(`/customers/${encodeURIComponent(party.globalCustomerId)}`);
         const gstin = partyGstin({ ...party, ...detail?.company, global: detail?.global });
-        if (gstin) setHeader((h) => h.supplierGlobalId === party.globalCustomerId ? { ...h, supplierGstin: gstin } : h);
+        if (gstin) setHeader((h) => h.supplierGlobalId === party.globalCustomerId && !h.supplierGstin ? { ...h, supplierGstin: gstin } : h);
       } catch {}
     }
   };
 
   const selectProduct = (index, id) => {
-    const p = products.find((x) => String(x._id) === String(id));
+    const product = products.find((x) => String(x._id) === String(id));
+    const p = product ? {...product,gstRate:productGstRateOnDate(product,header.date)} : null;
     if (!p) return;
     const qtyInBag = Number(p.qtyInBag || 1) || 1;
     const rate = Number(p.lastPurchasePrice || p.averagePurchasePrice || p.openingRate || 0);
@@ -331,6 +310,8 @@ export default function PurchaseInvoicePage({ embedded = false, batchIndex = 1, 
       sku: p.sku || "",
       mrpSnapshot: Number(p.mrp || 0),
       warehouseName: p.warehouseName || p.warehouse?.name || p.warehouse?.warehouseName || "",
+      warehouseId:p.warehouseId || "",
+      landedRateOverride:undefined,
       hsnCode: p.hsnCode || p.hsn || "",
       grossUnit: p.packingUnitName || p.packingUnit || p.secondaryUnit || p.basicUnit || p.unit || "PCS",
       netUnit: p.basicUnit || p.unit || p.primaryUnit || "PCS",
@@ -369,7 +350,7 @@ export default function PurchaseInvoicePage({ embedded = false, batchIndex = 1, 
     const qty = Number(row.qty || 0);
     const targetTotal = Math.max(0, Number(total || 0));
     const rate = qty > 0 ? targetTotal / qty : 0;
-    return recalc({ ...row, rate: Number(rate.toFixed(6)) });
+    return recalc({ ...row, rate });
   }));
   const beginBasicTotalEdit = (index, value) => {
     setBasicTotalEdit({ index, value: String(value ?? "") });
@@ -389,14 +370,16 @@ export default function PurchaseInvoicePage({ embedded = false, batchIndex = 1, 
     [adjustments, baseTotal],
   );
 
+  const selectedSupplier = parties.find(party=>party.globalCustomerId===header.supplierGlobalId);
+  const taxTreatment = purchaseTaxTreatment({...entryContext,supplierGstin:header.supplierGstin,supplierState:selectedSupplier?.addresses?.find(row=>row.type==="BILLING")?.state,purchaseType:header.purchaseType});
   const taxSummary = useMemo(
     () => buildInvoiceTaxSummary(
-      rows,
+      taxTreatment.gstType === "NONE" ? rows.map(row=>({...row,gstRate:0})) : rows,
       adjustmentCalc.discountTotal,
       adjustmentCalc.chargesTotal,
-      "IGST",
+      taxTreatment.gstType,
     ),
-    [rows, adjustmentCalc.discountTotal, adjustmentCalc.chargesTotal],
+    [rows, adjustmentCalc.discountTotal, adjustmentCalc.chargesTotal,taxTreatment.gstType],
   );
 
   const totals = useMemo(() => ({
@@ -410,14 +393,23 @@ export default function PurchaseInvoicePage({ embedded = false, batchIndex = 1, 
     grand: taxSummary.grand,
   }), [baseTotal, adjustmentCalc, taxSummary]);
 
-  const landedCalc = useMemo(() => calculateOldDmsLanded(rows, header, adjustmentCalc.taxable), [
+  const landedCalc = useMemo(() => calculateOldDmsLanded(rows, header, adjustmentCalc.taxable, adjustmentCalc), [
     rows,
-    adjustmentCalc.taxable,
+    adjustmentCalc,
     header.transportationCost,
     header.labourCost,
     header.localFreight,
     header.miscellaneousCost,
   ]);
+  const changeLandedTotal = value => setHeader(current=>purchaseCostsForTotal(current,value));
+  const changeLandedPercent = value => changeLandedTotal(adjustmentCalc.taxable*Math.max(0,Number(value)||0)/100);
+
+  useEffect(() => {
+    let active = true;
+    const refresh = () => fetchInvoiceAdjustmentMasters("PURCHASE").then(items => {if(active)setAdjustmentMasters(items);}).catch(error=>{if(active)setMsg(error.message);});
+    refresh();window.addEventListener("focus",refresh);
+    return () => {active=false;window.removeEventListener("focus",refresh);};
+  }, []);
 
   const mastersFor = (type) => adjustmentMasters.filter((x) => x.type === type && x.active !== false);
   const chooseAdjustmentMaster = (type, id) => {
@@ -436,29 +428,7 @@ export default function PurchaseInvoicePage({ embedded = false, batchIndex = 1, 
         : selected,
     );
   };
-  const openAdjustmentMasterEditor = (type, id = "") => {
-    const current = adjustmentMasters.find((x) => x.id === id && x.type === type);
-    setAdjustmentMasterEditor(current ? { ...current } : { id: "", type, title: "", method: type === "Discount" ? "Percentage" : "Amount", value: 0, active: true });
-  };
-  const saveAdjustmentMaster = () => {
-    const name = String(adjustmentMasterEditor?.title || "").trim();
-    if (!name) return;
-    const item = { ...adjustmentMasterEditor, title: name, id: adjustmentMasterEditor.id || `${adjustmentMasterEditor.type.toLowerCase()}-${Date.now()}` };
-    const next = adjustmentMasters.some((x) => x.id === item.id)
-      ? adjustmentMasters.map((x) => x.id === item.id ? item : x)
-      : [...adjustmentMasters, item];
-    setAdjustmentMasters(next);
-    writeMasters(next);
-    setSelectedAdjustmentMaster((x) => ({ ...x, [item.type]: item.id }));
-    setAdjustments((list) => {
-      const exists = list.some((row) => String(row.masterId || "") === String(item.id));
-      if (!exists) return [...list, newAdjustment(item.type, item)];
-      return list.map((row) => String(row.masterId || "") === String(item.id)
-        ? { ...row, title: item.title, method: item.method, value: Number(item.value || 0) }
-        : row);
-    });
-    setAdjustmentMasterEditor(null);
-  };
+
 
   const hsnSummary = taxSummary.rows;
 
@@ -484,6 +454,7 @@ export default function PurchaseInvoicePage({ embedded = false, batchIndex = 1, 
           expectedSubtotal: totals.lineSubtotal,
           expectedTaxableTotal: totals.taxable,
           expectedTaxTotal: totals.tax,
+          expectedGstType:taxTreatment.gstType,
           expectedGrandTotal: totals.grand,
           adjustments: adjustmentCalc.applied.map((a) => ({
             id: a.id,
@@ -503,6 +474,9 @@ export default function PurchaseInvoicePage({ embedded = false, batchIndex = 1, 
             productName: r.productName,
             sku: r.sku || "",
             hsnCode: r.hsnCode || "",
+            warehouseId:r.warehouseId || "",
+            warehouseName:r.warehouseName || "",
+            landedRateOverride:r.landedRateOverride,
             grossUnit: r.grossUnit || "",
             grossQty: Number(r.grossQty || 0),
             netUnit: r.netUnit || "",
@@ -716,73 +690,69 @@ export default function PurchaseInvoicePage({ embedded = false, batchIndex = 1, 
 
   const batchMode = !embedded && !isEdit && extraInvoiceKeys.length > 0;
   const createForm = <>
-    {!embedded && <PageHeader title={isEdit ? "Edit Purchase Invoice" : "Create Purchase Invoice"} description="Old DMS flow with responsive V2 posting" actions={false} />}
-    {msg && <div className={`resultBanner ${messageIsSuccess ? "good" : "bad"}`}>{msg}</div>}
     <PurchaseInvoiceLayout>
     <section className="panel oldDmsInvoiceComposer oldDmsPurchaseComposer salesInvoiceFullWidth">
+      {msg && <div className={`resultBanner ${messageIsSuccess ? "good" : "bad"}`}>{msg}</div>}
+      <FormLayoutControls/>
       <div className="oldDmsInvoiceTop">
-        <div className="invoiceTitle"><ShoppingBasket size={18}/><div><h3>{isEdit ? "Edit Purchase Invoice" : "Purchase Invoice"}</h3><span>Old DMS entry flow • current V2 stock and purchase averages</span></div></div>
         {embedded ? (onRemoveInvoice && <button className="oldDmsBackBtn" onClick={onRemoveInvoice}>Remove Invoice</button>) : <button className="oldDmsBackBtn" onClick={() => setSearchParams({ financialYear: fy })}>Back</button>}
       </div>
 
-      <div className="oldDmsTopLine oldDmsPurchaseMeta">
-        <label data-invoice-field="fy"><span>FY</span><input readOnly value={financialYearFromDate(header.date) || fy}/></label>
+      <div className="oldDmsTopLine oldDmsPurchaseMeta" data-layout-box="partyBox">
+        <label data-invoice-field="fy"><span>FY (from date)</span><output>{financialYearFromDate(header.date) || fy}</output></label>
         <label className="od-wide" data-invoice-field="supplier"><span>Supplier / Party *</span><div className="lookupSelectRow"><select value={header.supplierGlobalId} onChange={(e) => selectSupplier(e.target.value)}><option value="">Select Supplier / Party</option>{parties.map((party) => <option key={party.globalCustomerId} value={party.globalCustomerId}>{partyOptionLabel(party)}</option>)}</select><CreateLookupButton to="/dms/customers" label="Create" resource="customer" selectedValue={header.supplierGlobalId} onReturn={load}/></div></label>
-        <label data-invoice-field="invoice"><span>Invoice No.</span><input readOnly={isEdit} value={header.invoiceNo} onChange={(e) => setH("invoiceNo", e.target.value)} placeholder="Auto if blank"/></label>
+        <label data-invoice-field="invoice"><span>Invoice No.</span><input value={header.invoiceNo} onChange={(e) => setH("invoiceNo", e.target.value)} placeholder="Auto if blank"/></label>
         <label data-invoice-field="date"><span>Date</span><input type="date" value={header.date} onChange={(e) => setH("date", e.target.value)}/></label>
-        <label data-invoice-field="gstin"><span>GSTIN</span><input readOnly value={header.supplierGstin}/></label>
+        <label data-invoice-field="gstin"><span>GSTIN</span><input value={header.supplierGstin} maxLength={15} onChange={e=>setH("supplierGstin",e.target.value.toUpperCase().replace(/[^0-9A-Z]/g,""))}/></label>
         <label data-invoice-field="purchaseType"><span>Type</span><select value={header.purchaseType} onChange={(e) => setH("purchaseType", e.target.value)}><option>GST</option><option>NON_GST</option><option>IMPORT</option></select></label>
       </div>
 
-      <div className="oldDmsProductArea oldDmsPurchaseProductArea">
+      <div className="fieldHint" role="status">{taxTreatment.regionType === "LOCAL" ? "Local purchase" : "Interstate purchase"} · {taxTreatment.gstType === "NONE" ? "No GST" : taxTreatment.gstType === "CGST_SGST" ? "CGST + SGST" : "IGST"} · Company state: {taxTreatment.companyStateCode || entryContext.companyState || "Not set"} · Supplier state: {taxTreatment.supplierStateCode || "From supplier address"}</div>
+      <div className="oldDmsProductArea oldDmsPurchaseProductArea" data-layout-box="productBox">
         {rows.map((r, i) => <div className="oldDmsProductRow oldDmsPurchaseProductRow" key={i}>
           <label className="od-product" data-invoice-field="product"><span>Product *</span><div className="lookupSelectRow"><select value={r.productId} onChange={(e) => selectProduct(i, e.target.value)}><option value="">Select Product</option>{products.map((p) => <option key={p._id} value={p._id}>{p.name}</option>)}</select><CreateLookupButton to="/dms/products" label="Create" resource="product" selectedValue={r.productId} onReturn={load}/></div></label>
-          <label data-invoice-field="warehouse"><span>Warehouse</span><input readOnly value={r.warehouseName || "-"}/></label>
-          <label data-invoice-field="hsn"><span>HSN</span><input readOnly value={r.hsnCode || ""}/></label>
-          <label data-invoice-field="grossUnit"><span>Gross Unit</span><input readOnly value={r.grossUnit || r.netUnit || ""}/></label>
+          <label data-invoice-field="warehouse"><span>Warehouse</span><select value={r.warehouseId || ""} onChange={e=>{const warehouse=entryContext.warehouses.find(item=>item.id===e.target.value);setRows(list=>list.map((row,index)=>index===i?{...row,warehouseId:warehouse?.id || "",warehouseName:warehouse?.name || ""}:row));}}><option value="">{r.warehouseName || "Select Warehouse"}</option>{r.warehouseId && !entryContext.warehouses.some(item=>item.id===r.warehouseId) && <option value={r.warehouseId}>{r.warehouseName || r.warehouseId}</option>}{entryContext.warehouses.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+          <label data-invoice-field="hsn"><span>HSN</span><input value={r.hsnCode || ""} onChange={e=>changeRow(i,"hsnCode",e.target.value)}/></label>
+          <label data-invoice-field="grossUnit"><span>Gross Unit</span><input value={r.grossUnit || r.netUnit || ""} onChange={e=>changeRow(i,"grossUnit",e.target.value)}/></label>
           <label data-invoice-field="grossQty"><span>Gross Qty</span><input type="number" step="0.001" value={r.grossQty} onChange={(e) => changeGross(i, Number(e.target.value))}/></label>
           <label data-invoice-field="netQty"><span>Net Qty</span><input type="number" step="0.001" min="0" value={r.qty} onChange={(e) => changeRow(i, "qty", Number(e.target.value))}/></label>
-          <label data-invoice-field="unit"><span>Net Unit</span><input readOnly value={r.netUnit || ""}/></label>
+          <label data-invoice-field="unit"><span>Net Unit</span><input value={r.netUnit || ""} onChange={e=>changeRow(i,"netUnit",e.target.value)}/></label>
           <label data-invoice-field="gst"><span>Tax %</span><input type="number" step="0.01" value={r.gstRate} onChange={(e) => changeRow(i, "gstRate", Number(e.target.value))}/></label>
           <label data-invoice-field="basic"><span>Basic Price</span><input type="number" step="0.01" value={r.rate} onChange={(e) => changeRow(i, "rate", Number(e.target.value))}/></label>
           <label data-invoice-field="total"><span>Basic Total</span><input type="text" inputMode="decimal" value={basicTotalEdit?.index === i ? basicTotalEdit.value : String(r.taxable ?? "")} onFocus={(e) => beginBasicTotalEdit(i, e.currentTarget.value)} onChange={(e) => editBasicTotal(i, e.target.value)} onBlur={() => finishBasicTotalEdit(i)} aria-label="Basic Total"/></label>
-          <label data-invoice-field="landed"><span>Landed Price</span><input readOnly value={landedCalc.itemRates[i]?.landedRate ?? r.rate ?? 0}/></label>
+          <label data-invoice-field="landed"><span>Landed Price</span><input type="number" min="0" step="0.01" value={landedCalc.itemRates[i]?.landedRate ?? r.rate ?? 0} onChange={e=>changeRow(i,"landedRateOverride",e.target.value===""?undefined:Number(e.target.value))}/></label>
           <button className="oldDmsRemoveBtn" disabled={rows.length === 1} onClick={() => setRows((list) => list.filter((_, x) => x !== i))} title="Remove Product"><Trash2 size={14}/></button>
         </div>)}
         <button className="oldDmsAddRowBtn" onClick={() => setRows((list) => [...list, newRow()])} title="Add Product"><Plus size={16}/></button>
       </div>
 
-      <div className="oldDmsAdjustHead oldDmsAdjustMasterHead oldDmsAdjustmentOneRow">
+      <div className="oldDmsAdjustHead oldDmsAdjustMasterHead oldDmsAdjustmentOneRow" data-layout-box="adjustBox">
         <b className="oldDmsAdjustTitle">Discount / Charges</b>
         {["Discount", "Charges"].map((type) => {
           const selectedId = selectedAdjustmentMaster[type] || "";
           return <div className={`oldDmsAdjustmentInline oldDmsAdjustmentInline${type}`} key={type}>
             <span className="oldDmsAdjustmentInlineLabel">{type}</span>
             <select value={selectedId} onChange={(e) => chooseAdjustmentMaster(type, e.target.value)}><option value="">Select {type}</option>{mastersFor(type).map((m) => <option key={m.id} value={m.id}>{m.title}</option>)}</select>
-            <button type="button" className="lookupCreateBtn" onClick={() => openAdjustmentMasterEditor(type)} title={`Create ${type}`}><Plus size={14}/></button>
-            {selectedId && <button type="button" className="lookupEditBtn" onClick={() => openAdjustmentMasterEditor(type, selectedId)} title={`Edit selected ${type}`}><Pencil size={13}/></button>}
           </div>;
         })}
       </div>
 
-      {!!adjustments.length && <div className="oldDmsAdjustTableWrap"><table className="oldDmsAdjustTable"><thead><tr><th>#</th><th>Type</th><th>Title</th><th>Method</th><th>% / Amount</th><th>Applied</th><th></th></tr></thead><tbody>{adjustmentCalc.applied.map((a, i) => <tr key={a.id}><td>{i+1}</td><td><b>{a.type}</b></td><td>{a.title}</td><td><select value={a.method} onChange={(e) => setAdjustments((list) => list.map((x) => x.id === a.id ? { ...x, method: e.target.value } : x))}><option>Amount</option><option>Percentage</option></select></td><td><input type="number" step="0.01" value={a.value} onChange={(e) => setAdjustments((list) => list.map((x) => x.id === a.id ? { ...x, value: Number(e.target.value) } : x))}/></td><td>{money(a.applied)}</td><td><button className="oldDmsRemoveBtn" onClick={() => removeAdjustment(a)}><Trash2 size={13}/></button></td></tr>)}</tbody></table></div>}
-
-      {adjustmentMasterEditor && <div className="modalOverlay oldDmsAdjustmentMasterModal"><section className="panel modalPanel"><div className="formTitle"><div><h3>{adjustmentMasterEditor.id ? "Edit" : "Create"} {adjustmentMasterEditor.type}</h3></div><button className="iconBtn" type="button" onClick={() => setAdjustmentMasterEditor(null)}><X/></button></div><div className="formGrid oldDmsAdjustmentMasterForm"><label>Name<input autoFocus value={adjustmentMasterEditor.title} onChange={(e) => setAdjustmentMasterEditor((x) => ({ ...x, title: e.target.value }))}/></label><label>Default Method<select value={adjustmentMasterEditor.method} onChange={(e) => setAdjustmentMasterEditor((x) => ({ ...x, method: e.target.value }))}><option>Amount</option><option>Percentage</option></select></label><label>Default Value<input type="number" step="0.01" value={adjustmentMasterEditor.value} onChange={(e) => setAdjustmentMasterEditor((x) => ({ ...x, value: Number(e.target.value) }))}/></label></div><div className="formActions"><button className="btn ghost" onClick={() => setAdjustmentMasterEditor(null)}>Cancel</button><button className="btn primary" disabled={!String(adjustmentMasterEditor.title || "").trim()} onClick={saveAdjustmentMaster}>Save</button></div></section></div>}
+      {!!adjustments.length && <div className="oldDmsAdjustTableWrap"><table className="oldDmsAdjustTable"><thead><tr><th>#</th><th>Type</th><th>Title</th><th>Method</th><th>% / Amount</th><th>Applied</th><th></th></tr></thead><tbody>{adjustmentCalc.applied.map((a, i) => <tr key={a.id}><td>{i+1}</td><td><b>{a.type}</b></td><td>{a.title}</td><td>{a.method}</td><td>{a.value}{a.method === "Percentage" ? "%" : ""}</td><td>{money(a.applied)}</td><td><button className="oldDmsRemoveBtn" onClick={() => removeAdjustment(a)}><Trash2 size={13}/></button></td></tr>)}</tbody></table></div>}
 
       <div className="oldDmsInvoiceFoot oldDmsPurchaseFoot">
-        <div className="oldDmsHsnBlock">
+        <div className="oldDmsHsnBlock" data-layout-box="detailsBox">
           <div className="oldDmsMiniFields oldDmsLandedCostGrid">
             <label data-invoice-field="transportation"><span>Transportation</span><input type="number" min="0" step="0.01" value={header.transportationCost} onChange={(e) => setH("transportationCost", Number(e.target.value))}/></label>
             <label data-invoice-field="labour"><span>Labour</span><input type="number" min="0" step="0.01" value={header.labourCost} onChange={(e) => setH("labourCost", Number(e.target.value))}/></label>
             <label data-invoice-field="localFreight"><span>Local Freight</span><input type="number" min="0" step="0.01" value={header.localFreight} onChange={(e) => setH("localFreight", Number(e.target.value))}/></label>
             <label data-invoice-field="miscellaneous"><span>Miscellaneous</span><input type="number" min="0" step="0.01" value={header.miscellaneousCost} onChange={(e) => setH("miscellaneousCost", Number(e.target.value))}/></label>
-            <label data-invoice-field="landedPercent"><span>Landed %</span><input readOnly value={`${landedCalc.expensePercentage}%`}/></label>
-            <label data-invoice-field="landedTotal"><span>Landed Total</span><input readOnly value={landedCalc.totalExpense}/></label>
+            <label data-invoice-field="landedPercent"><span>Landed %</span><input type="number" min="0" step="0.01" value={landedCalc.expensePercentage} onChange={e=>changeLandedPercent(e.target.value)}/></label>
+            <label data-invoice-field="landedTotal"><span>Landed Total</span><input type="number" min="0" step="0.01" value={landedCalc.totalExpense} onChange={e=>changeLandedTotal(e.target.value)}/></label>
             <label className="od-remarks" data-invoice-field="remarks"><span>Remarks</span><input value={header.remarks} onChange={(e) => setH("remarks", e.target.value)}/></label>
           </div>
-          {!!hsnSummary.length && <div className="oldDmsHsnWrap"><table><thead><tr><th>HSN</th><th>Taxable Value</th><th>GST %</th><th>GST</th><th>Total</th></tr></thead><tbody>{hsnSummary.map((h) => <tr key={`${h.hsn}-${h.rate}-${h.isCharge ? "charge" : "item"}`}><td>{h.hsn}</td><td>{money(h.taxable)}</td><td>{h.rate}%</td><td>{money(h.tax)}</td><td>{money(h.total)}</td></tr>)}<tr className="od-hsn-total"><td>TOTAL (Pre-Round)</td><td>{money(totals.taxable)}</td><td></td><td>{money(totals.tax)}</td><td>{money(totals.gross)}</td></tr><tr><td colSpan="4">ROUND OFF</td><td>{money(totals.roundOff)}</td></tr><tr className="od-hsn-grand"><td colSpan="4">GRAND TOTAL</td><td>{money(totals.grand)}</td></tr></tbody></table></div>}
+          {!!hsnSummary.length && <div className="oldDmsHsnWrap"><table><thead><tr><th>HSN</th><th>Taxable Value</th><th>GST %</th><th>CGST</th><th>SGST</th><th>IGST</th><th>Total</th></tr></thead><tbody>{hsnSummary.map((h) => <tr key={`${h.hsn}-${h.rate}-${h.isCharge ? "charge" : "item"}`}><td>{h.hsn}</td><td>{money(h.taxable)}</td><td>{h.rate}%</td><td>{money(h.cgst)}</td><td>{money(h.sgst)}</td><td>{money(h.igst)}</td><td>{money(h.total)}</td></tr>)}<tr className="od-hsn-total"><td>TOTAL (Pre-Round)</td><td>{money(totals.taxable)}</td><td></td><td>{money(taxSummary.cgstTotal)}</td><td>{money(taxSummary.sgstTotal)}</td><td>{money(taxSummary.igstTotal)}</td><td>{money(totals.gross)}</td></tr><tr><td colSpan="6">ROUND OFF</td><td>{money(totals.roundOff)}</td></tr><tr className="od-hsn-grand"><td colSpan="6">GRAND TOTAL</td><td>{money(totals.grand)}</td></tr></tbody></table></div>}
         </div>
-        <div className="oldDmsTotals"><div><span>Basic Total</span><b>{money(totals.lineSubtotal)}</b></div><div><span>Discount Total</span><b>{money(totals.discountTotal)}</b></div><div><span>Charges Total</span><b>{money(totals.chargesTotal)}</b></div><div><span>Taxable Value</span><b>{money(totals.taxable)}</b></div><div><span>GST</span><b>{money(totals.tax)}</b></div><div><span>Round Off</span><b>{money(totals.roundOff)}</b></div><div className="grand"><span>Invoice Total</span><b>{money(totals.grand)}</b></div>{!(embedded || batchMode) && <button className="oldDmsSubmitBtn" disabled={loading} onClick={() => post()}>{loading ? (isEdit ? "Updating..." : "Posting...") : (isEdit ? "Update Purchase Invoice" : "Create Purchase Invoice")}</button>}{(embedded || batchMode) && <div className="oldDmsEmpty">This invoice will be posted with <b>Submit All Invoices</b>.</div>}</div>
+        <div className="oldDmsTotals" data-layout-box="totalsBox"><div><span>Basic Total</span><b>{money(totals.lineSubtotal)}</b></div><div><span>Discount Total</span><b>{money(totals.discountTotal)}</b></div><div><span>Charges Total</span><b>{money(totals.chargesTotal)}</b></div><div><span>Taxable Value</span><b>{money(totals.taxable)}</b></div><div><span>CGST</span><b>{money(taxSummary.cgstTotal)}</b></div><div><span>SGST</span><b>{money(taxSummary.sgstTotal)}</b></div><div><span>IGST</span><b>{money(taxSummary.igstTotal)}</b></div><div><span>Round Off</span><b>{money(totals.roundOff)}</b></div><div className="grand"><span>Invoice Total</span><b>{money(totals.grand)}</b></div>{!(embedded || batchMode) && <button className="oldDmsSubmitBtn" disabled={loading} onClick={() => post()}>{loading ? (isEdit ? "Updating..." : "Posting...") : (isEdit ? "Update Purchase Invoice" : "Create Purchase Invoice")}</button>}{(embedded || batchMode) && <div className="oldDmsEmpty">This invoice will be posted with <b>Submit All Invoices</b>.</div>}</div>
       </div>
     </section>
     </PurchaseInvoiceLayout>
@@ -813,18 +783,7 @@ export default function PurchaseInvoicePage({ embedded = false, batchIndex = 1, 
 }
 
 function purchaseTaxSplit(r) {
-  const items = Array.isArray(r?.items) ? r.items : [];
-  const direct = {
-    cgst: items.reduce((s,x)=>s+Number(x?.cgst||0),0),
-    sgst: items.reduce((s,x)=>s+Number(x?.sgst||0),0),
-    igst: items.reduce((s,x)=>s+Number(x?.igst||0),0),
-  };
-  if (direct.cgst || direct.sgst || direct.igst) return direct;
-  const tax = Number(r?.taxTotal || 0);
-  const gstin = String(r?.supplierGstinSnapshot || "");
-  const companyGstin = String(getUser()?.companyProfile?.gstin || "");
-  const inter = gstin.slice(0,2) && companyGstin.slice(0,2) && gstin.slice(0,2) !== companyGstin.slice(0,2);
-  return inter ? {cgst:0,sgst:0,igst:tax} : {cgst:tax/2,sgst:tax/2,igst:0};
+  return savedPurchaseTaxSplit(r,getUser()?.companyProfile?.gstin || "");
 }
 
 function PurchaseListRows({ rows, onEdit, onDelete, partyMap }) {

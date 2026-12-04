@@ -1,5 +1,6 @@
 import { api } from "./api.js";
 import { normalizeIfsc } from "./ifscLookup.js";
+import {assertGstinMatch} from "./customerGstin.js";
 
 export const cleanGstin = (value) => String(value || "").toUpperCase().replace(/[^0-9A-Z]/g, "").slice(0, 15);
 export const cleanPincode = (value) => String(value || "").replace(/\D/g, "").slice(0, 6);
@@ -12,6 +13,9 @@ export function addressText(raw = {}) {
 }
 
 export function gstCompanyFields(taxpayer = {}, current = {}) {
+  if (taxpayer.registrySaved === true) current = {...current,...Object.fromEntries([
+    "companyName","tradeName","pan","address","registeredAddress","pincode","area","city","district","state",
+  ].map(key => [key, ""]))};
   const raw = taxpayer.principalAddressRaw || taxpayer?.taxpayerInfo?.pradr?.addr || {};
   const address = taxpayer.principalAddress || addressText(raw);
   return {
@@ -26,7 +30,7 @@ export function gstCompanyFields(taxpayer = {}, current = {}) {
     city: raw.city || raw.loc || current.city || "",
     district: raw.dst || raw.district || current.district || "",
     state: raw.state || raw.stcd || current.state || "",
-    gstVerified: true,
+    gstVerified: taxpayer.source === "GLOBAL_CUSTOMER_REGISTRY" ? taxpayer.verified === true : true,
     gstSource: taxpayer.source || "GST_PROVIDER",
     gstStatus: taxpayer.status || "",
     gstTaxpayerType: taxpayer.taxpayerType || "",
@@ -66,7 +70,11 @@ export function bankDetailsFromIfsc(row = {}, current = {}) {
 export async function fetchGstCompany(gstin, { publicRegistration = false } = {}) {
   const clean = cleanGstin(gstin);
   if (clean.length !== 15) throw new Error("Enter a complete 15-character GST Number");
-  return api(`${publicRegistration ? "/registration" : "/reference"}/gst/search?gstin=${encodeURIComponent(clean)}`);
+  const taxpayer = await api(`${publicRegistration ? "/registration" : "/reference"}/gst/fetch`, {
+    method:"POST", body:JSON.stringify({gstin:clean}),
+  });
+  assertGstinMatch(clean, taxpayer.gstin);
+  return taxpayer;
 }
 
 export async function fetchPincodeCompany(pincode, { publicRegistration = false } = {}) {

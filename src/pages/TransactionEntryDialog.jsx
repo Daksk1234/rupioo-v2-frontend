@@ -13,7 +13,8 @@ const strictDate=s=>{
  if(match){[,y,m,d]=match;}else{match=/^(\d{2})-(\d{2})-(\d{4})$/.exec(v);if(!match)return false;[,d,m,y]=match;}
  const dt=new Date(Date.UTC(+y,+m-1,+d));return +y>=1900&&+y<=2100&&dt.getUTCFullYear()===+y&&dt.getUTCMonth()===+m-1&&dt.getUTCDate()===+d;
 };
-const partyLabel=p=>`${p.name} • ${p.type}${p.subtype?` • ${p.subtype}`:""}${p.identifier?` • ${p.identifier}`:""}`;
+const partyLabel=p=>p.type==="CASH_ACCOUNT"?"CASH":`${p.name} • ${p.type}${p.subtype?` • ${p.subtype}`:""}${p.identifier?` • ${p.identifier}`:""}`;
+const isCashReference=value=>String(value||"").trim().toUpperCase()==="CASH";
 const csvCell=x=>`"${String(x??"").replaceAll('"','""')}"`;
 export function downloadTransactionTemplate(channel){
  const fields=channel==="cash"?["Date","Party Name","Remarks","Mode","Debit","Credit"]:["Transaction Mode","Date","Party Name / ID","Party Type","Amount","Remarks","Bank Account ID"];
@@ -27,18 +28,19 @@ export default function TransactionEntryPage({channel="cash",initialTab="single"
  const[banks,setBanks]=useState([]),[parties,setParties]=useState([]),[rows,setRows]=useState([blank()]);
  const[bankDefault,setBankDefault]=useState(""),[file,setFile]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState(""),[success,setSuccess]=useState("");
  useEffect(()=>{
-  api("/transactions/voucher-party-options").then(d=>setParties(Array.isArray(d)?d:(d.items||[]))).catch(e=>setError(e.message));
+  api(`/transactions/voucher-party-options${isBulk?"":"?includeSystemCash=1"}`).then(d=>setParties(Array.isArray(d)?d:(d.items||[]))).catch(e=>setError(e.message));
   fetchCompanyBankAccounts().then(list=>{
     setBanks(list);const mainNumber=String(getUser()?.companyProfile?.bankDetails?.accountNumber||"").replace(/\s/g,"");
     const preferred=list.find(x=>x.isPrimary)||(mainNumber?list.find(x=>String(x.accountNumber||"").replace(/\s/g,"")===mainNumber):null)||list[0];
     const primary=String(preferred?._id||"");
     setBankDefault(primary);setRows(r=>r.map(x=>({...x,bankAccountId:x.bankAccountId||primary})));
   }).catch(e=>setError(e.message));
- },[isBank]);
+ },[isBank,isBulk]);
  const available=useMemo(()=>new Map([...parties,...banks.map(companyBankParty)].map(p=>[partyLabel(p),p])),[parties,banks]);
+ const selectedParty=value=>available.get(isCashReference(value)?"CASH":value);
  const field=(key,k,value)=>setRows(current=>current.map(r=>r.key===key?{...r,[k]:value}:r));
  const updateParty=(key,value)=>{
-  const matched=available.get(value);
+  const matched=selectedParty(value);
   setRows(current=>current.map(r=>r.key===key?{...r,partyName:value,partyType:matched?.type||""}:r));
  };
  const validate=(r,i)=>{
@@ -47,8 +49,13 @@ export default function TransactionEntryPage({channel="cash",initialTab="single"
   if(!["RECEIPT","PAYMENT"].includes(r.transactionType))return `Line ${i+1}: Select Receipt or Payment.`;
   if(!Number.isFinite(Number(r.amount))||Number(r.amount)<=0)return `Line ${i+1}: Amount must be greater than zero.`;
   if(isBank&&!r.bankAccountId)return `Line ${i+1}: Select a Bank Account.`;
+  const selected=selectedParty(r.partyName);
+  if(isCashReference(r.partyName)||selected?.type==="CASH_ACCOUNT"){
+   if(selected?.type!=="CASH_ACCOUNT")return `Line ${i+1}: System CASH party is unavailable. Reload the party directory.`;
+   if(!isBank)return `Line ${i+1}: CASH cannot be its own counterparty. For a cash/bank transfer, select the company bank account instead.`;
+  }
   if(isBank&&r.partyType==="BANK_ACCOUNT"){
-   const party=available.get(r.partyName);
+   const party=selected;
    const bank=banks.find(b=>String(b._id)===String(r.bankAccountId));
    if(!party||!bank)return `Line ${i+1}: Select a valid own-bank party and account.`;
    if(party.id===bank.bankAccountId)return `Line ${i+1}: Source and destination cannot be the same account.`;
@@ -61,7 +68,7 @@ export default function TransactionEntryPage({channel="cash",initialTab="single"
   setBusy(true);const succeeded=new Set();const failed=[];
   try{
    for(let i=0;i<rows.length;i++){
-    const r=rows[i];const party=available.get(r.partyName);
+    const r=rows[i];const party=selectedParty(r.partyName);
     // A cash voucher has the SAME form as a bank voucher, except there is
     // no bank account selector. Unknown typed parties go to Suspense rather
     // than being matched to a different person's ledger.
@@ -71,7 +78,14 @@ export default function TransactionEntryPage({channel="cash",initialTab="single"
      transactionType:r.transactionType,bankAccountId:isBank?r.bankAccountId:"",
      amount:Number(r.amount),remarks:r.remarks,mode:isBank?"BANK":"CASH"};
     try{
-     if(!isBank&&resolved?.type==="BANK_ACCOUNT"){
+     if(isBank&&resolved?.type==="CASH_ACCOUNT"){
+      // Bank receipt from CASH is a deposit; bank payment to CASH is a
+      // withdrawal. Post through the existing contra workflow exactly once.
+      await api('/transactions/contra',{method:'POST',body:JSON.stringify({
+       contraNo:r.transferNo,date:r.date,amount:Number(r.amount),remarks:r.remarks,
+       bankAccountId:r.bankAccountId,direction:r.transactionType==="RECEIPT"?'DEPOSIT':'WITHDRAWAL',
+      })});
+     }else if(!isBank&&resolved?.type==="BANK_ACCOUNT"){
       await api('/transactions/contra',{method:'POST',body:JSON.stringify({
        contraNo:r.transferNo,date:r.date,amount:Number(r.amount),remarks:r.remarks,
        bankAccountId:resolved.id,direction:r.transactionType==="PAYMENT"?'DEPOSIT':'WITHDRAWAL',
@@ -136,8 +150,8 @@ export default function TransactionEntryPage({channel="cash",initialTab="single"
      <td><input aria-label={`Remarks line ${i+1}`} value={r.remarks} onChange={e=>field(r.key,"remarks",e.target.value)}/></td>
      <td><button className="btn ghost" aria-label={`Remove line ${i+1}`} disabled={rows.length===1} onClick={()=>setRows(current=>current.filter(x=>x.key!==r.key))}><Trash2 size={15}/></button></td>
     </tr>)}</tbody></table></div>
-    {isBank&&<div className="financeSafetyNote">For transfers between company banks, select the other bank in Party Name. With Payment, money moves FROM the selected Bank Account to the party bank; with Receipt it moves FROM the party bank INTO the selected Bank Account. The system posts ONE internal transfer, not customer income or expense.</div>}
-    {!isBank&&<div className="financeSafetyNote">Mode: <strong>Cash</strong>. Select a company bank account as the party for a cash transfer. Payment deposits cash into that bank; Receipt withdraws cash from that bank. Other parties create cash payments or cash receipts.</div>}
+    {isBank&&<div className="financeSafetyNote">Select <strong>CASH</strong> for a cash/bank transfer: Receipt deposits cash into the selected bank; Payment withdraws cash from it. For transfers between company banks, select the other bank as the party. The system posts one internal transfer, not customer income or expense.</div>}
+    {!isBank&&<div className="financeSafetyNote">Mode: <strong>Cash</strong>. The system CASH account is listed but cannot be posted against itself. Select a company bank account for a cash transfer: Payment deposits cash into that bank; Receipt withdraws cash from that bank. Other parties create cash payments or cash receipts.</div>}
     <div className="transactionLineActions"><button className="btn ghost" onClick={()=>setRows(current=>[...current,blank(isBank?rows[rows.length-1]?.bankAccountId||bankDefault:"")])}><Plus size={15}/>Add More Row</button><button className="btn primary" disabled={busy} onClick={post}>{busy?"Posting…":`Post ${rows.length} Transaction${rows.length===1?"":"s"}`}</button></div>
    </>}
   </section>

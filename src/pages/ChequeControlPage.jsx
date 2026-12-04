@@ -1,3 +1,4 @@
+
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Plus, RefreshCw, Search, Pencil, Trash2, BookOpen, Download, Printer, ArrowLeft, AlertTriangle, CheckCircle2, ChevronDown, ChevronRight } from 'lucide-react';
@@ -297,6 +298,7 @@ export default function ChequeControlPage(){
     </div><div className="chequeActions"><select value={fy} onChange={e=>{setFy(e.target.value);setPage(1)}} aria-label="Financial year">
       {financialYearOptions(getUser(),{count:10,extra:[currentFinancialYear()]}).map(y=>typeof y==='string'?<option key={y} value={y}>{y}</option>:<option key={y.value} value={y.value}>{y.label}</option>)}
     </select></div></section>
+    
     <ChequeWorkflowPage tab={tab} fy={fy} banks={banks} bankAccountId={bankAccountId} onBankChange={setBankAccountId}/>
   </div>;
   if(slipPage)return <ChequeDepositSlipPage banks={banks} initialBankId={bankAccountId} canPrint={rights.download} onBack={()=>{setParams({tab:'received'});setError('');}}/>;
@@ -337,6 +339,7 @@ export default function ChequeControlPage(){
     </section>
   </div>;
   return <div className="chequePage">
+    
     <section className="chequeTopbar">
       <div className="chequeTabs"><button className={tab==='issued'?'active':''} onClick={()=>changeTab('issued')}>Company Issued</button><button className={tab==='received'?'active':''} onClick={()=>changeTab('received')}>Company Received</button><button onClick={()=>changeTab('pending')}>Pending Handover</button><button onClick={()=>changeTab('online')}>Online Payment</button></div>
       <div className="chequeActions">

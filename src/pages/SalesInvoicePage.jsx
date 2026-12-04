@@ -1,3 +1,12 @@
+import {minimumBasicSalePrice,PROTECTED_PRICING_STYLE} from "../lib/protectedPriceSetup.js";
+import {productGstRateOnDate} from "../lib/productGstRate.js";
+import useInvoiceHsnRates from "../lib/useInvoiceHsnRates.js";
+import {FormLayoutControls} from "../components/FormLayout.jsx";
+import {fetchInvoiceAdjustmentMasters} from "../lib/invoiceAdjustmentMasters.js";
+import { savedInvoiceBasicRate } from "../lib/invoiceMath.js";
+import {productInvoiceBasicRate} from "../lib/invoiceGradePricing.js";
+import {invoiceChargeOptions} from "../lib/invoiceChargeOptions.js";
+import InvoiceChargeOptions from "../components/InvoiceChargeOptions.jsx";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
@@ -21,13 +30,11 @@ import StatusBadge from "../components/StatusBadge.jsx";
 import CreateLookupButton from "../components/CreateLookupButton.jsx";
 import { api, apiBlob, getUser } from "../lib/api.js";
 import { fetchTransactionParties, partyOptionLabel, partyGstin } from "../lib/partyDirectory.js";
-import { buildInvoiceTaxSummary, computeInvoiceAdjustments } from "../lib/invoiceAdjustments.js";
+import { buildInvoiceTaxSummary, computeInvoiceAdjustments, calculateInvoiceLine, restoreInvoiceAdjustments } from "../lib/invoiceAdjustments.js";
 import { isAdminUser } from "../lib/adminVisibility.js";
 import { configuredFinancialYear, currentFinancialYear, financialYearFromDate, financialYearOptions, initialDateForFinancialYear, localToday } from "../lib/financialYear.js";
 import { monthBounds } from "../lib/periodFilters.js";
 
-const floor2 = (n) => Math.floor((Number(n) || 0) * 100) / 100;
-const ceil2 = (n) => Math.ceil((Number(n) || 0) * 100) / 100;
 const round2 = (n) => Number((Number(n) || 0).toFixed(2));
 const money = (n) => `₹${Number(n || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const cityKey = (v) => String(v || "").trim().toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
@@ -50,27 +57,8 @@ const currentFY = currentFinancialYear;
 const fyStart = (fy) => Number(String(fy || currentFY()).slice(0, 4)) || new Date().getFullYear();
 const fyLabel = (fy) => `FY ${String(fy || "").replace(/^FY\s*/i, "")}`;
 const buildFinancialYears = (count = 10) => financialYearOptions(getUser(), { count });
-const basicFromSaleGST = (sale, gst) => ceil2(Number(sale || 0) / (1 + Number(gst || 0) / 100));
+const basicFromSaleGST = (sale, gst) => Number(sale || 0) / (1 + Number(gst || 0) / 100);
 const saleFromBasicGST = (basic, gst) => round2(Number(basic || 0) * (1 + Number(gst || 0) / 100));
-const applyGradeDiscountToBasic = (basic, pct) => {
-  const base = Math.max(0, Number(basic || 0));
-  const discount = Math.min(100, Math.max(0, Number(pct || 0)));
-  return round2(base * (1 - discount / 100));
-};
-const basicFromMrpAndGrade = (mrp, gst, pct) => {
-  const gross = Math.max(0, Number(mrp || 0));
-  const tax = Math.max(0, Number(gst || 0));
-  const discount = Math.min(100, Math.max(0, Number(pct || 0)));
-  if (!(gross > 0)) return 0;
-  return round2((gross / (1 + tax / 100)) * (1 - discount / 100));
-};
-const productGradeBasicRate = (product = {}, gradePct = 0) => {
-  const mrp = Number(product.mrp || 0);
-  const gst = Number(product.gstRate || 0);
-  if (mrp > 0) return basicFromMrpAndGrade(mrp, gst, gradePct);
-  // Backward-compatible fallback for an old product that has no MRP yet.
-  return applyGradeDiscountToBasic(Number(product.salePrice || 0), gradePct);
-};
 const monthNames = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const fyMonthOrder = ["April", "May", "June", "July", "August", "September", "October", "November", "December", "January", "February", "March"];
 
@@ -88,7 +76,6 @@ const newRow = () => ({
   gradeDiscountPct: 0,
   saleRate: 0,
   basicRate: 0,
-  discountPct: 0,
   gstRate: 0,
   taxable: 0,
   tax: 0,
@@ -104,33 +91,10 @@ const newAdjustment = (type, master = null) => ({
   id: `${type}-${Date.now()}-${Math.random()}`,
   masterId: master?.id || "",
   type,
-  title: master?.title || (type === "Discount" ? "Discount" : "Charges"),
+  title: master?.title || "Charges",
   method: master?.method || "Amount",
   value: Number(master?.value || 0),
 });
-
-const ADJUSTMENT_MASTER_KEY = "rupio_sales_invoice_adjustment_masters_v1";
-const DEFAULT_ADJUSTMENT_MASTERS = [
-  { id: "disc-scheme", type: "Discount", title: "Scheme Discount", method: "Percentage", value: 0, active: true },
-  { id: "disc-cash", type: "Discount", title: "Cash Discount", method: "Percentage", value: 0, active: true },
-  { id: "disc-monthly", type: "Discount", title: "Monthly Offer Discount", method: "Percentage", value: 0, active: true },
-  { id: "charge-freight", type: "Charges", title: "Freight", method: "Amount", value: 0, active: true },
-  { id: "charge-packing", type: "Charges", title: "Packing Charges", method: "Amount", value: 0, active: true },
-  { id: "charge-handling", type: "Charges", title: "Handling Charges", method: "Amount", value: 0, active: true },
-];
-
-function readAdjustmentMasters() {
-  try {
-    const raw = window.localStorage.getItem(ADJUSTMENT_MASTER_KEY);
-    const parsed = raw ? JSON.parse(raw) : null;
-    if (Array.isArray(parsed) && parsed.length) return parsed;
-  } catch {}
-  return DEFAULT_ADJUSTMENT_MASTERS;
-}
-
-function writeAdjustmentMasters(rows) {
-  try { window.localStorage.setItem(ADJUSTMENT_MASTER_KEY, JSON.stringify(rows)); } catch {}
-}
 
 async function fetchAllPaged(path, limit = 100) {
   const separator = path.includes("?") ? "&" : "?";
@@ -242,9 +206,10 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
   // keystroke rewrites the DOM value and moves the caret to the end.
   const [basicTotalEdit, setBasicTotalEdit] = useState(null);
   const [adjustments, setAdjustments] = useState([]);
-  const [adjustmentMasters, setAdjustmentMasters] = useState(() => readAdjustmentMasters());
-  const [selectedAdjustmentMaster, setSelectedAdjustmentMaster] = useState({ Discount: "", Charges: "" });
-  const [adjustmentMasterEditor, setAdjustmentMasterEditor] = useState(null);
+  const [chargeOptions, setChargeOptions] = useState(() => invoiceChargeOptions());
+  const [adjustmentMasters, setAdjustmentMasters] = useState([]);
+  const [selectedAdjustmentMaster, setSelectedAdjustmentMaster] = useState({ Charges: "" });
+
   const [msg, setMsg] = useState("");
   const [loading, setLoading] = useState(false);
   const [fy, setFy] = useState(initialPageFinancialYear);
@@ -310,9 +275,9 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
     eInvoice: { status: "NOT_GENERATED", irn: "", ackNo: "", ackDate: "", signedQrPayload: "" },
   });
 
+
   const recalc = (row) => {
-    const taxable = round2(Number(row.basicRate || 0) * (1 - Number(row.discountPct || 0) / 100) * Number(row.qty || 0));
-    const tax = round2((taxable * Number(row.gstRate || 0)) / 100);
+    const { taxable, tax } = calculateInvoiceLine({ qty: row.qty, rate: row.basicRate, gstRate: row.gstRate });
     const eff = Number(row.qty || 0) ? taxable / Number(row.qty || 1) : 0;
     const purchaseRate = Number(row.landedCost || 0);
     const billingError = row.productId && purchaseRate > 0 && eff + 0.005 < purchaseRate
@@ -331,8 +296,11 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
     };
   };
 
+  useInvoiceHsnRates({rows,date:header.date,setRows,recalc,onError:setMsg});
+
   const resetCreate = ({ resetToTodayFinancialYear = false, invoiceType = activeDocumentType } = {}) => {
     setCustomerId("");
+    setChargeOptions(invoiceChargeOptions());
     setRows([newRow()]);
     setAdjustments([]);
     setCustomerFinancial({});
@@ -365,6 +333,7 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
   };
 
   const hydrateEdit = (invoice, productList) => {
+    setChargeOptions(invoiceChargeOptions(invoice.chargeOptions));
     setCustomerId(invoice.customerGlobalId || "");
     setSelectedTransporterId(invoice.transportAssignment?.transporterId || "");
     const invoiceType = String(invoice.invoiceType || "INVOICE").toUpperCase() === "PERFORMA" ? "PERFORMA" : "INVOICE";
@@ -390,10 +359,7 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
     });
     const hydrated = (invoice.items || []).map((item) => {
       const p = productList.find((product) => String(product._id) === String(item.productId));
-      const discountPct = Number(item.discountPct || 0);
-      const basicRate = discountPct < 100
-        ? round2(Number(item.effectiveRate || 0) / Math.max(0.0001, 1 - discountPct / 100))
-        : basicFromSaleGST(item.rate || 0, item.gstRateSnapshot || 0);
+      const basicRate = savedInvoiceBasicRate(item);
       return recalc({
         ...newRow(),
         productId: String(item.productId || ""),
@@ -408,23 +374,19 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
         gradeDiscountPct: Number(item.gradeDiscountPct || 0),
         saleRate: Number(item.rate || 0),
         basicRate,
-        discountPct,
-        gstRate: Number(item.gstRateSnapshot || p?.gstRate || 0),
+        gstRate: Number(item.gstRateSnapshot ?? p?.gstRate ?? 0),
         landedCost: Number(item.averagePurchasePriceSnapshot || item.landedCostSnapshot || p?.averagePurchaseRate || p?.averagePurchasePrice || 0),
       }, productList);
     });
     setRows(hydrated.length ? hydrated : [newRow()]);
-    const seeded = [];
-    if (Number(invoice.billDiscount || 0)) seeded.push({ ...newAdjustment("Discount"), title: "Bill Discount", value: Number(invoice.billDiscount || 0) });
-    if (Number(invoice.otherCharges || 0)) seeded.push({ ...newAdjustment("Charges"), title: "Other Charges", value: Number(invoice.otherCharges || 0) });
-    setAdjustments(seeded);
+    setAdjustments(restoreInvoiceAdjustments(invoice, 0).filter(row => row.type === "Charges"));
     setEditingOriginalGrand(Number(invoice.grandTotal || 0));
   };
 
   const hydrateOrderDraft = (draft, productList) => {
     setOrderDraft(draft);
-    // An order has already saved its grade/item pricing. Do not carry over
-    // invoice-level discounts from a previously opened invoice.
+    setChargeOptions(invoiceChargeOptions());
+    // Each order starts with its own invoice charges.
     setAdjustments([]);
     setBasicTotalEdit(null);
     setCustomerId(draft.customerGlobalId || "");
@@ -451,12 +413,9 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
         packingUnit: p?.packingUnitName || p?.packingUnit || item.packingUnit || "",
         qtyInBag: Number(p?.qtyInBag || item.qtyInBag || 1),
         mrp: Number(p?.mrp || 0),
-        // Grade % is a separate snapshot; basicRate is already after grade.
-        // Only a separately-entered item discount belongs in Disc %.
         gradeDiscountPct: Number(item.gradeDiscountPct || 0),
         saleRate: saleFromBasicGST(basicRate, gstRate),
         basicRate,
-        discountPct: Number(item.discountPct || 0),
         gstRate,
         landedCost: Number(p?.averagePurchaseRate || p?.averagePurchasePrice || p?.lastPurchasePrice || p?.openingRate || 0),
       });
@@ -476,7 +435,7 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
             .catch(() => []),
         ),
       ).then((groups) => groups.flat());
-      const [customerList, productList, invoiceList, warehouseResult, gradeResult] = await Promise.all([
+      const [customerList, productList, invoiceList, warehouseResult] = await Promise.all([
         fetchTransactionParties(200),
         fetchAllPaged(
           `/catalog/old-dms-price-list/products?financialYear=${encodeURIComponent(fy)}`,
@@ -484,26 +443,9 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
         ),
         invoicePromise,
         api("/modules/dms/warehouses?status=ACTIVE&limit=200").catch(() => ({ items: [] })),
-        api("/catalog/grades?status=ACTIVE&limit=200").catch(() => ({ items: [] })),
       ]);
       const warehouseList = Array.isArray(warehouseResult) ? warehouseResult : (warehouseResult?.items || []);
-      // Customer Grades is the single source of truth for grade discounts.
-      // CustomerLink keeps a cached percentage for compatibility, but invoice
-      // creation must always use the current percentage configured on the
-      // CUSTOMER GRADES master page.
-      const gradeList = Array.isArray(gradeResult) ? gradeResult : (gradeResult?.items || []);
-      const gradeByCode = new Map(gradeList.map((g) => [String(g.code || "").trim().toUpperCase(), g]));
-      const customerListWithLiveGrades = customerList.map((c) => {
-        const code = String(c.gradeCode || "").trim().toUpperCase();
-        const grade = code ? gradeByCode.get(code) : null;
-        return {
-          ...c,
-          gradeCode: code || c.gradeCode || "",
-          gradeName: grade?.name || c.gradeName || "",
-          gradeDiscountPct: grade ? Number(grade.discountPct || 0) : 0,
-        };
-      });
-      setCustomers(customerListWithLiveGrades);
+      setCustomers(customerList);
       setProducts(productList);
       setInvoices(invoiceList);
       setWarehouses(warehouseList);
@@ -746,10 +688,11 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
   }, [customerId, fy, createMode]);
 
   const selectProduct = (index, id) => {
-    const p = products.find((x) => String(x._id) === String(id));
+    const product = products.find((x) => String(x._id) === String(id));
+    const p = product ? {...product,gstRate:productGstRateOnDate(product,header.date)} : null;
     if (!p) return;
-    const gradePct = Number(customer?.gradeDiscountPct || 0);
-    const basic = productGradeBasicRate(p, gradePct);
+    const gradeDiscountPct = Number(customer?.gradeDiscountPct || 0);
+    const basic = productInvoiceBasicRate(p, gradeDiscountPct);
     const saleRate = saleFromBasicGST(basic, p.gstRate || 0);
     setRows((rs) => rs.map((r, i) => i === index ? recalc({
       ...r,
@@ -761,7 +704,7 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
       packingUnit: p.packingUnitName || p.packingUnit || "",
       qtyInBag: Number(p.qtyInBag || 1),
       mrp: Number(p.mrp || 0),
-      gradeDiscountPct: gradePct,
+      gradeDiscountPct,
       saleRate,
       basicRate: basic,
       gstRate: Number(p.gstRate || 0),
@@ -776,12 +719,8 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
   const changeBasicTotal = (i, total) => setRows((rs) => rs.map((r, x) => {
     if (x !== i) return r;
     const qty = Number(r.qty || 0);
-    const discountFactor = Math.max(0, 1 - Number(r.discountPct || 0) / 100);
     const targetTotal = Math.max(0, Number(total || 0));
-    const basicRate = qty > 0 && discountFactor > 0
-      ? targetTotal / (qty * discountFactor)
-      : qty > 0 ? targetTotal / qty : 0;
-    const preciseBasicRate = Number(basicRate.toFixed(6));
+    const preciseBasicRate = qty > 0 ? targetTotal / qty : 0;
     return recalc({
       ...r,
       basicRate: preciseBasicRate,
@@ -802,6 +741,13 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
     setBasicTotalEdit((current) => current?.index === i ? null : current);
   };
 
+  useEffect(() => {
+    let active = true;
+    const refresh = () => fetchInvoiceAdjustmentMasters("SALES").then(items => {if(active)setAdjustmentMasters(items.filter(item=>item.type==="Charges"));}).catch(error=>{if(active)setMsg(error.message);});
+    refresh();window.addEventListener("focus",refresh);
+    return () => {active=false;window.removeEventListener("focus",refresh);};
+  }, []);
+
   const mastersFor = (type) => adjustmentMasters.filter((x) => x.type === type && x.active !== false);
   const chooseAdjustmentMaster = (type, id) => {
     setSelectedAdjustmentMaster((old) => ({ ...old, [type]: id }));
@@ -820,71 +766,39 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
         : selected,
     );
   };
-  const openAdjustmentMasterEditor = (type, id = "") => {
-    const row = adjustmentMasters.find((x) => String(x.id) === String(id));
-    setAdjustmentMasterEditor(row ? { ...row } : { id: "", type, title: "", method: type === "Discount" ? "Percentage" : "Amount", value: 0, active: true });
-  };
-  const saveAdjustmentMaster = () => {
-    const draft = adjustmentMasterEditor;
-    if (!draft || !String(draft.title || "").trim()) return;
-    const id = draft.id || `adj-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    const saved = { ...draft, id, title: String(draft.title).trim(), value: Number(draft.value || 0), active: draft.active !== false };
-    setAdjustmentMasters((old) => {
-      const next = old.some((x) => String(x.id) === String(id)) ? old.map((x) => String(x.id) === String(id) ? saved : x) : [...old, saved];
-      writeAdjustmentMasters(next);
-      return next;
-    });
-    setSelectedAdjustmentMaster((old) => ({ ...old, [saved.type]: id }));
-    setAdjustments((list) => {
-      const exists = list.some((x) => String(x.masterId || "") === String(id));
-      if (!exists) return [...list, newAdjustment(saved.type, saved)];
-      return list.map((x) => String(x.masterId || "") === String(id)
-        ? { ...x, title: saved.title, method: saved.method, value: Number(saved.value || 0) }
-        : x);
-    });
-    setAdjustmentMasterEditor(null);
-  };
+
+
 
   useEffect(() => {
-    // Order-linked invoices preserve the original saved price and grade %.
-    // Never re-price an existing order with a later Customer Grade change.
     if (!customerId || !createMode || editId || sourceOrderId) return;
-    const gradePct = Number(customer?.gradeDiscountPct || 0);
-    setRows((rs) => rs.map((r) => {
-      if (!r.productId) return { ...r, gradeDiscountPct: gradePct };
-      const p = products.find((item) => String(item._id) === String(r.productId));
-      if (!p) return { ...r, gradeDiscountPct: gradePct };
-      const basic = productGradeBasicRate(p, gradePct);
-      return recalc({
-        ...r,
-        gradeDiscountPct: gradePct,
-        basicRate: basic,
-        saleRate: saleFromBasicGST(basic, r.gstRate ?? p.gstRate ?? 0),
-      });
+    const gradeDiscountPct = Number(customer?.gradeDiscountPct || 0);
+    setRows(current => current.map(row => {
+      const product = products.find(item => String(item._id) === String(row.productId));
+      if (!product) return {...row, gradeDiscountPct};
+      const basicRate = productInvoiceBasicRate({...product, gstRate: row.gstRate ?? product.gstRate}, gradeDiscountPct);
+      return recalc({...row, gradeDiscountPct, basicRate, saleRate: saleFromBasicGST(basicRate, row.gstRate ?? product.gstRate)});
     }));
-    // Re-price only while creating a new invoice. Existing invoices keep their
-    // historical saved rate when opened for edit.
+    // Only a change of buyer/grade resets initial pricing; manual rate edits stay editable.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [customerId, customer?.gradeDiscountPct, createMode, editId, sourceOrderId, products]);
+  }, [customerId, customer?.gradeDiscountPct, createMode, editId, sourceOrderId]);
 
   const adjustmentCalc = useMemo(() => {
-    const base = round2(rows.reduce((s, r) => s + Number(r.taxable || 0), 0));
-    return computeInvoiceAdjustments(base, adjustments);
+    const base = round2(rows.reduce((sum, row) => sum + Number(row.taxable || 0), 0));
+    return computeInvoiceAdjustments(base, adjustments.filter(row => row.type === "Charges"));
   }, [rows, adjustments]);
 
   const taxSummary = useMemo(
     () => buildInvoiceTaxSummary(
       rows,
-      adjustmentCalc.discountTotal,
+      0,
       adjustmentCalc.chargesTotal,
       header.gstType,
     ),
-    [rows, adjustmentCalc.discountTotal, adjustmentCalc.chargesTotal, header.gstType],
+    [rows, adjustmentCalc.chargesTotal, header.gstType],
   );
 
   const totals = useMemo(() => ({
     lineSubtotal: adjustmentCalc.base,
-    discountTotal: adjustmentCalc.discountTotal,
     chargesTotal: adjustmentCalc.chargesTotal,
     taxable: taxSummary.taxableTotal,
     tax: taxSummary.taxTotal,
@@ -895,23 +809,24 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
   const hsnSummary = taxSummary.rows;
 
   const billingErrors = useMemo(() => {
-    const factor = totals.lineSubtotal > 0
-      ? Math.max(0, (totals.lineSubtotal - totals.discountTotal) / totals.lineSubtotal)
-      : 1;
     return rows.map((row, index) => {
       if (!row.productId || Number(row.qty || 0) <= 0) return null;
       const purchaseRate = Number(row.landedCost || 0);
       const beforeBillRate = Number(row.qty || 0) ? Number(row.taxable || 0) / Number(row.qty || 1) : 0;
-      const billingRate = round2(beforeBillRate * factor);
+      const billingRate = round2(beforeBillRate);
+      const product=products.find(item=>String(item._id)===String(row.productId));
+      if(product?.priceListSettings?.pricingStyle===PROTECTED_PRICING_STYLE){
+        const landed=Number(product.landedCost)>0?Number(product.landedCost):purchaseRate||Number(product.priceListSettings.landedCostSnapshot)||0;
+        if(product.priceListSettings.commonDiscounts&&!(landed>0))return {index,message:"Set a landed cost before billing with common pricing."};
+        const minimum=minimumBasicSalePrice(landed,Math.max(3,Number(product.minimumProfitPct??product.priceListSettings.minimumProfitPct)||3));
+        if(beforeBillRate+1e-8<minimum)return {index,message:`Minimum basic is ${money(minimum)} (landed cost + minimum profit)`};
+      }
       if (purchaseRate > 0 && billingRate + 0.005 < purchaseRate) {
-        const itemDiscount = Number(row.discountPct || 0);
-        const billDiscount = round2((1 - factor) * 100);
-        const summary = `Grade ${Number(row.gradeDiscountPct || 0)}% already reflected in Basic ₹${Number(row.basicRate || 0).toFixed(2)}; additional item discount ${itemDiscount}%${billDiscount > 0 ? `; bill discount ${billDiscount}%` : ""}. Billing ₹${billingRate.toFixed(2)} below purchase ₹${purchaseRate.toFixed(2)}`;
-        return { index, message: summary };
+        return { index, message: `Billing ${money(billingRate)} below purchase ${money(purchaseRate)}` };
       }
       return null;
     }).filter(Boolean);
-  }, [rows, totals.lineSubtotal, totals.discountTotal]);
+  }, [rows, products]);
   const billingErrorMap = useMemo(() => new Map(billingErrors.map((x) => [x.index, x.message])), [billingErrors]);
 
   const credit = useMemo(() => {
@@ -975,16 +890,19 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
         creditOverrideApproved: Boolean(sourceOrderId && !isPerformaDocument),
         customerGlobalId: customerId,
         transporterId: selectedTransporterId || "",
-        billDiscount: totals.discountTotal,
+        chargeOptions,
         otherCharges: totals.chargesTotal,
+        adjustments: adjustmentCalc.applied,
+        expectedSubtotal: totals.lineSubtotal,
+        expectedTaxableTotal: totals.taxable,
+        expectedTaxTotal: totals.tax,
+        expectedGrandTotal: totals.grand,
         items: rows.map((r) => ({
           productId: r.productId,
           qty: Number(r.qty),
           mrp: Number(r.mrp),
           saleRate: Number(r.saleRate),
           basicRate: Number(r.basicRate),
-          discountPct: Number(r.discountPct),
-          gradeDiscountPct: Number(r.gradeDiscountPct),
           gstRate: Number(r.gstRate),
         })),
       };
@@ -1526,12 +1444,12 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
   const batchMode = !embedded && !editId && extraInvoiceKeys.length > 0;
   const createForm = (
     <>
-      {!embedded && <PageHeader actions={false} />}
+      <SalesInvoiceLayout>
+      <section className="panel oldDmsInvoiceComposer salesInvoiceFullWidth">
       {msg && <div className={`resultBanner ${msg.includes("posted") || msg.includes("updated") || msg.includes("deleted") || msg.includes("created") || msg.includes("converted") ? "good" : "bad"}`}>{msg}</div>}
       {seriesMsg && !editId && <div className="resultBanner bad">{seriesMsg}</div>}
 
-      <SalesInvoiceLayout>
-      <section className="panel oldDmsInvoiceComposer salesInvoiceFullWidth">
+      <FormLayoutControls/>
         <div className="oldDmsCreateHead">
           <div><b>{editId
             ? `${currentInvoiceType === "PERFORMA" ? "EDIT PERFORMA INVOICE" : "EDIT SALES INVOICE"} ${header.invoiceNo || ""}`
@@ -1544,9 +1462,9 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
           </div>
         </div>
 
-        <div className="oldDmsTopLine">
+        <div className="oldDmsTopLine" data-layout-box="partyBox">
           {!sourceOrderId && <label data-invoice-field="invoiceType"><span>Invoice Type *</span><select value={currentInvoiceType} disabled={Boolean(editId)} onChange={(e) => changeInvoiceType(e.target.value)}><option value="INVOICE">Invoice</option><option value="PERFORMA">Performa</option></select></label>}
-          <label data-invoice-field="buyer" className="od-wide"><span>Buyer / Party *</span><div className="lookupSelectRow"><select value={customerId} onChange={(e) => setCustomerId(e.target.value)}><option value="">Select Buyer / Party</option>{customers.map((c) => <option key={c.globalCustomerId} value={c.globalCustomerId}>{partyOptionLabel(c)}{c.gradeCode ? ` • Grade ${c.gradeCode} • ${Number(c.gradeDiscountPct || 0).toFixed(2)}%` : ""}</option>)}</select><CreateLookupButton to="/dms/customers" label="Create" resource="customer" selectedValue={customerId} onReturn={load} /></div></label>
+          <label data-invoice-field="buyer" className="od-wide"><span>Buyer / Party *</span><div className="lookupSelectRow"><select value={customerId} onChange={(e) => setCustomerId(e.target.value)}><option value="">Select Buyer / Party</option>{customers.map((c) => <option key={c.globalCustomerId} value={c.globalCustomerId}>{partyOptionLabel(c)}</option>)}</select><CreateLookupButton to="/dms/customers" label="Create" resource="customer" selectedValue={customerId} onReturn={load} /></div></label>
           <label data-invoice-field="date"><span>Order Date *</span><input type="date" value={header.date} onChange={(e) => setH("date", e.target.value)} /></label>
           <label data-invoice-field="invoice" className="od-wide">
             <span>{currentInvoiceType === "PERFORMA" ? "Performa Number" : "Invoice Number"} *{!editId && currentInvoiceType === "INVOICE" && activeInvoiceSeries?.cashInvoice ? " • UNREGISTERED / CASH (C)" : ""}</span>
@@ -1574,9 +1492,8 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
           {!sourceOrderId && <label data-invoice-field="warehouse" className="od-warehouse"><span>Warehouse *</span><select value={header.warehouseId || ""} onChange={(e) => setH("warehouseId", e.target.value)}><option value="">Select Warehouse</option>{warehouses.map((w) => <option key={w._id} value={w._id}>{w.title || w.reference || "Warehouse"}</option>)}</select></label>}
           {currentInvoiceType === "INVOICE" && totals.grand > 49999 && <label data-invoice-field="arn"><span>ARN Number *</span><input value={header.arn} onChange={(e) => setH("arn", e.target.value)} /></label>}
 
-          {customer && <label data-invoice-field="customerGrade"><span>Customer Grade</span><input readOnly value={customer.gradeCode ? `${customer.gradeCode}${customer.gradeName ? ` - ${customer.gradeName}` : ""}` : "NO GRADE"} /><small>Assigned in Customer Master</small></label>}
-          {customer && <label data-invoice-field="customerGradeDiscount"><span>Grade Discount %</span><input readOnly value={`${Number(customer.gradeDiscountPct || 0).toFixed(2)}%`} /><small>LIVE FROM CUSTOMER GRADES • Default Basic = MRP ex GST − Grade %</small></label>}
 
+          {customer && <label data-invoice-field="customerGrade"><span>Assigned customer grade</span><input readOnly value={`${customer.gradeCode || "No grade"}${customer.gradeName ? ` - ${customer.gradeName}` : ""} (${Number(customer.gradeDiscountPct || 0)}%)`} /><small>Included once in the initial Basic price</small></label>}
           {customer && credit.sanctioned > 0 ? (
             <>
               <label data-invoice-field="sanction"><span>Sanction Amount</span><input readOnly value={credit.sanctioned.toFixed(2)} /><small>Ledger B: {credit.outstanding.toFixed(2)}</small></label>
@@ -1612,7 +1529,7 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
           )}
         </div>
 
-        <div className="oldDmsProductArea">
+        <div className="oldDmsProductArea" data-layout-box="productBox">
           {rows.map((r, i) => (
             <div className={`oldDmsProductRow ${billingErrorMap.has(i) ? "od-row-error" : ""}`} key={i}>
               <label data-invoice-field="product" className="od-product"><span>Product *</span><div className="lookupSelectRow"><select value={r.productId} onChange={(e) => selectProduct(i, e.target.value)}><option value="">Select Product</option>{products.map((p) => <option key={p._id} value={p._id}>{p.name}</option>)}</select><CreateLookupButton to="/dms/products" label="Create" resource="product" selectedValue={r.productId} onReturn={load} /></div></label>
@@ -1623,10 +1540,9 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
               <label data-invoice-field="netQty" className={r.qtyError ? "od-error" : ""}><span>Net Qty *</span><input type="number" min="0" value={r.qty} onChange={(e) => changeRow(i, "qty", Number(e.target.value))} /></label>
               <label data-invoice-field="unit"><span>Unit</span><input readOnly value={r.basicUnit || ""} /></label>
               <label data-invoice-field="mrp"><span>MRP</span><input readOnly value={Number(r.mrp || 0).toFixed(3)} /></label>
-              <label data-invoice-field="grade"><span>Grade Discount %</span><input readOnly value={r.gradeDiscountPct || 0} /><small>{sourceOrderId ? "Applied once in Basic ₹ (saved order grade)" : "Applied once in Basic ₹ from MRP ex GST"}</small></label>
+              <label data-invoice-field="grade"><span>Initial grade discount %</span><input readOnly value={r.gradeDiscountPct || 0} /><small>Already included in Basic</small></label>
               <label data-invoice-field="sale"><span>Sale ₹ incl GST</span><input type="number" step="0.01" value={r.saleRate || 0} onChange={(e) => changeSaleRate(i, Number(e.target.value))} /></label>
               <label data-invoice-field="basic" className={billingErrorMap.has(i) ? "od-error" : ""}><span>Basic ₹ ex GST</span><input type="number" step="0.01" value={r.basicRate || 0} onChange={(e) => changeBasicRate(i, Number(e.target.value))} />{billingErrorMap.has(i) && <small>{billingErrorMap.get(i)}</small>}</label>
-              <label data-invoice-field="discount"><span>Disc %</span><input type="number" min="0" max="100" step="0.01" value={r.discountPct || 0} onChange={(e) => changeRow(i, "discountPct", Number(e.target.value))} /><small>Additional item discount only • net basic: {money(Number(r.qty || 0) > 0 ? Number(r.taxable || 0) / Number(r.qty) * (totals.lineSubtotal > 0 ? Math.max(0, (totals.lineSubtotal - totals.discountTotal) / totals.lineSubtotal) : 1) : 0)} / unit</small></label>
               <label data-invoice-field="gst"><span>GST %</span><input readOnly value={r.gstRate || 0} /></label>
               <label data-invoice-field="total"><span>Basic Total</span><input type="text" inputMode="decimal" value={basicTotalEdit?.index === i ? basicTotalEdit.value : String(r.taxable ?? "")} onFocus={(e) => beginBasicTotalEdit(i, e.currentTarget.value)} onChange={(e) => editBasicTotal(i, e.target.value)} onBlur={() => finishBasicTotalEdit(i)} aria-label="Basic Total" /></label>
               <button className="oldDmsRemoveBtn" disabled={rows.length === 1} onClick={() => setRows((rs) => rs.filter((_, x) => x !== i))} title="Remove Product"><Trash2 size={14} /></button>
@@ -1635,9 +1551,10 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
           <button className="oldDmsAddRowBtn" onClick={() => setRows((rs) => [...rs, newRow()])} title="Add Product"><Plus size={16} /></button>
         </div>
 
-        <div className="oldDmsAdjustHead oldDmsAdjustMasterHead oldDmsAdjustmentOneRow">
-          <b className="oldDmsAdjustTitle">Discount / Charges</b>
-          {["Discount", "Charges"].map((type) => {
+        <div className="oldDmsAdjustHead oldDmsAdjustMasterHead oldDmsAdjustmentOneRow invoiceChargesBox" data-layout-box="adjustBox">
+          <b className="oldDmsAdjustTitle">Charges</b>
+          <InvoiceChargeOptions value={chargeOptions} onChange={setChargeOptions}/>
+          {["Charges"].map((type) => {
             const selectedId = selectedAdjustmentMaster[type] || "";
             return <div className={`oldDmsAdjustmentInline oldDmsAdjustmentInline${type}`} key={type}>
               <span className="oldDmsAdjustmentInlineLabel">{type}</span>
@@ -1645,35 +1562,18 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
                 <option value="">Select {type}</option>
                 {mastersFor(type).map((m) => <option key={m.id} value={m.id}>{m.title}</option>)}
               </select>
-              <button type="button" className="lookupCreateBtn" onClick={() => openAdjustmentMasterEditor(type)} title={`Create ${type}`} aria-label={`Create ${type}`}><Plus size={14} /></button>
-              {selectedId && <button type="button" className="lookupEditBtn" onClick={() => openAdjustmentMasterEditor(type, selectedId)} title={`Edit selected ${type}`} aria-label={`Edit selected ${type}`}><Pencil size={13} /></button>}
             </div>;
           })}
+          {adjustmentCalc.applied.length > 0 && <div className="invoiceChargeItems" aria-label="Applied charges">
+            {adjustmentCalc.applied.map(charge => <span key={charge.id}>
+              <b>{charge.title}</b><span>{money(charge.applied)}</span>
+              <button type="button" className="oldDmsRemoveBtn" onClick={() => removeAdjustment(charge)} aria-label={`Remove ${charge.title}`}><X size={13}/></button>
+            </span>)}
+          </div>}
         </div>
-        <div className="oldDmsAdjustTableWrap">
-          <table className="oldDmsAdjustTable">
-            <thead><tr><th>#</th><th>Type</th><th>Title</th><th>Method</th><th>% / Amount</th><th>Applied</th><th></th></tr></thead>
-            <tbody>
-              {!adjustments.length && <tr><td colSpan="7" className="oldDmsEmpty">No bill-level adjustment.</td></tr>}
-              {adjustmentCalc.applied.map((a, i) => <tr key={a.id}><td>{i + 1}</td><td><b>{a.type}</b></td><td><input value={a.title} onChange={(e) => setAdjustments((list) => list.map((x) => x.id === a.id ? { ...x, title: e.target.value } : x))} /></td><td><select value={a.method} onChange={(e) => setAdjustments((list) => list.map((x) => x.id === a.id ? { ...x, method: e.target.value } : x))}><option>Amount</option><option>Percentage</option></select></td><td><input type="number" step="0.01" value={a.value} onChange={(e) => setAdjustments((list) => list.map((x) => x.id === a.id ? { ...x, value: Number(e.target.value) } : x))} /></td><td>{money(a.applied)}</td><td><button className="oldDmsRemoveBtn" onClick={() => removeAdjustment(a)}><Trash2 size={13} /></button></td></tr>)}
-            </tbody>
-          </table>
-        </div>
-
-        {adjustmentMasterEditor && <div className="modalOverlay oldDmsAdjustmentMasterModal">
-          <section className="panel modalPanel">
-            <div className="formTitle"><div><h3>{adjustmentMasterEditor.id ? "Edit" : "Create"} {adjustmentMasterEditor.type}</h3></div><button className="iconBtn" type="button" onClick={() => setAdjustmentMasterEditor(null)}><X /></button></div>
-            <div className="formGrid oldDmsAdjustmentMasterForm">
-              <label>Name<input autoFocus value={adjustmentMasterEditor.title} onChange={(e) => setAdjustmentMasterEditor((x) => ({ ...x, title: e.target.value }))} placeholder={adjustmentMasterEditor.type === "Discount" ? "Scheme Discount" : "Freight"} /></label>
-              <label>Default Method<select value={adjustmentMasterEditor.method} onChange={(e) => setAdjustmentMasterEditor((x) => ({ ...x, method: e.target.value }))}><option>Amount</option><option>Percentage</option></select></label>
-              <label>Default Value<input type="number" step="0.01" value={adjustmentMasterEditor.value} onChange={(e) => setAdjustmentMasterEditor((x) => ({ ...x, value: Number(e.target.value) }))} /></label>
-            </div>
-            <div className="formActions"><button className="btn ghost" type="button" onClick={() => setAdjustmentMasterEditor(null)}>Cancel</button><button className="btn primary" type="button" disabled={!String(adjustmentMasterEditor.title || "").trim()} onClick={saveAdjustmentMaster}>Save</button></div>
-          </section>
-        </div>}
 
         <div className="oldDmsInvoiceFoot">
-          <div className="oldDmsHsnBlock">
+          <div className="oldDmsHsnBlock" data-layout-box="detailsBox">
             <div className="oldDmsMiniFields">
               <label data-invoice-field="gstType"><span>GST Type</span>{autoGstType?<><input readOnly value={header.gstType==="IGST"?"IGST":"CGST + SGST"}/><small>Auto from GST state code</small></>:<select value={header.gstType} onChange={(e) => setH("gstType", e.target.value)}><option value="CGST_SGST">CGST + SGST</option><option value="IGST">IGST</option></select>}</label>
               <label data-invoice-field="order"><span>Order No.</span><input value={header.orderNo} readOnly={Boolean(sourceOrderId)} onChange={(e) => setH("orderNo", e.target.value)} /></label>
@@ -1690,15 +1590,14 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
               <label data-invoice-field="qr" className="od-wide"><span>Signed QR Payload</span><textarea disabled={currentInvoiceType === "PERFORMA"} rows="2" value={header.eInvoice?.signedQrPayload || ""} onChange={(e) => setEInvoice("signedQrPayload", e.target.value)} placeholder={currentInvoiceType === "PERFORMA" ? "Performa does not generate GST e-Invoice data" : "Paste IRP signed QR payload; later GST API will auto-fill this"} /></label>
             </div>
 
-            {!!hsnSummary.length && <div className="oldDmsHsnWrap"><table><thead><tr><th>HSN</th><th>Taxable Value</th><th>Rate</th>{header.gstType === "IGST" ? <th>IGST</th> : <><th>CGST</th><th>SGST</th></>}<th>Total</th></tr></thead><tbody>{hsnSummary.map((h) => <tr key={`${h.hsn}-${h.rate}`}><td>{h.hsn}</td><td>{money(h.taxable)}</td><td>{h.rate}%</td>{header.gstType === "IGST" ? <td>{money(h.igst)}</td> : <><td>{money(h.cgst)}</td><td>{money(h.sgst)}</td></>}<td>{money(h.total)}</td></tr>)}<tr className="od-hsn-total"><td>TOTAL (Pre-Round)</td><td>{money(totals.taxable)}</td><td></td>{header.gstType === "IGST" ? <td>{money(totals.tax)}</td> : <><td>{money(totals.tax / 2)}</td><td>{money(totals.tax / 2)}</td></>}<td>{money(totals.taxable + totals.tax)}</td></tr><tr><td colSpan={header.gstType === "IGST" ? 4 : 5}>ROUND OFF</td><td>{money(totals.roundOff)}</td></tr><tr className="od-hsn-grand"><td colSpan={header.gstType === "IGST" ? 4 : 5}>GRAND TOTAL</td><td>{money(totals.grand)}</td></tr></tbody></table></div>}
+            {!!hsnSummary.length && <div className="oldDmsHsnWrap"><table><thead><tr><th>HSN</th><th>Taxable Value</th><th>Rate</th>{header.gstType === "IGST" ? <th>IGST</th> : <><th>CGST</th><th>SGST</th></>}<th>Total</th></tr></thead><tbody>{hsnSummary.map((h) => <tr key={`${h.hsn}-${h.rate}`}><td>{h.hsn}</td><td>{money(h.taxable)}</td><td>{h.rate}%</td>{header.gstType === "IGST" ? <td>{money(h.igst)}</td> : <><td>{money(h.cgst)}</td><td>{money(h.sgst)}</td></>}<td>{money(h.total)}</td></tr>)}<tr className="od-hsn-total"><td>TOTAL (Pre-Round)</td><td>{money(totals.taxable)}</td><td></td>{header.gstType === "IGST" ? <td>{money(totals.tax)}</td> : <><td>{money(taxSummary.cgstTotal)}</td><td>{money(taxSummary.sgstTotal)}</td></>}<td>{money(totals.taxable + totals.tax)}</td></tr><tr><td colSpan={header.gstType === "IGST" ? 4 : 5}>ROUND OFF</td><td>{money(totals.roundOff)}</td></tr><tr className="od-hsn-grand"><td colSpan={header.gstType === "IGST" ? 4 : 5}>GRAND TOTAL</td><td>{money(totals.grand)}</td></tr></tbody></table></div>}
           </div>
 
-          <div className="oldDmsTotals">
+          <div className="oldDmsTotals" data-layout-box="totalsBox">
             <div><span>Total</span><b>{money(totals.lineSubtotal)}</b></div>
-            <div><span>Discount Total</span><b>{money(totals.discountTotal)}</b></div>
             <div><span>Charges Total</span><b>{money(totals.chargesTotal)}</b></div>
             <div><span>Taxable Value</span><b>{money(totals.taxable)}</b></div>
-            {header.gstType === "IGST" ? <div><span>IGST</span><b>{money(totals.tax)}</b></div> : <><div><span>CGST</span><b>{money(totals.tax / 2)}</b></div><div><span>SGST</span><b>{money(totals.tax / 2)}</b></div></>}
+            {header.gstType === "IGST" ? <div><span>IGST</span><b>{money(totals.tax)}</b></div> : <><div><span>CGST</span><b>{money(taxSummary.cgstTotal)}</b></div><div><span>SGST</span><b>{money(taxSummary.sgstTotal)}</b></div></>}
             <div><span>Round Off</span><b>{money(totals.roundOff)}</b></div>
             <div className="grand"><span>Grand Total</span><b>{money(totals.grand)}</b></div>
             {!(embedded || batchMode) && <button className="oldDmsSubmitBtn" disabled={loading || !customerId || !String(header.invoiceNo || "").trim()} onClick={() => saveInvoice()}>{loading ? "Saving..." : editId ? (currentInvoiceType === "PERFORMA" ? "Update Performa Invoice" : "Update Sales Invoice") : (currentInvoiceType === "PERFORMA" ? "Create Performa Invoice" : "Create Sales Invoice")}</button>}

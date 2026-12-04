@@ -1,0 +1,6 @@
+import React from 'react';
+const money=value=>Number(value||0).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2});
+const monthLabel=month=>new Date(`${month}-01T00:00:00Z`).toLocaleDateString('en-IN',{month:'short',year:'numeric',timeZone:'UTC'});
+export default function TargetMonthBreakdown({monthly=[]}){
+  return <details className="ctMonthly" open><summary>Monthly division · {monthly.length} active {monthly.length===1?'month':'months'}</summary><div className="ctPreview"><table className="ctTable" aria-label="Monthly target division"><thead><tr><th>Month</th><th>Product name</th><th>Target qty (Sec)</th><th>Target qty (Primary)</th><th>Basic sale price</th><th>Total</th></tr></thead><tbody>{monthly.flatMap(month=>(month.productTargets?.length?month.productTargets:[null]).map((row,index)=><tr key={`${month.month}-${row?.productId||index}`}><td>{monthLabel(month.month)}</td><td>{row?.productName||'Sales amount'}</td><td>{row?money(row.secondaryQty):'—'}</td><td>{row?money(row.primaryQty):'—'}</td><td>{row?money(row.basicPrice):'—'}</td><td>{money(row?.targetAmount??month.sales)}</td></tr>))}</tbody><tfoot><tr><th colSpan="5">Total allocated</th><td>{money(monthly.reduce((sum,month)=>sum+Number(month.sales||0),0))}</td></tr></tfoot></table></div></details>;
+}

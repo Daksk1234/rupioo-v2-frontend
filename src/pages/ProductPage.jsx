@@ -1,10 +1,11 @@
+import {useLocation,useNavigate,useParams} from "react-router-dom";
+import FormLayout,{FormLayoutControls} from "../components/FormLayout.jsx";
+import "../product-studio.css";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Trash2,
   Search,
   RefreshCw,
-  ChevronLeft,
-  ChevronRight,
   X,
   PackagePlus,
   Upload,
@@ -17,7 +18,8 @@ import {
   ImagePlus,
 } from "lucide-react";
 import PageHeader from "../components/PageHeader.jsx";
-import DataTable from "../components/DataTable.jsx";
+import ProductSubcategoryGroups,{ProductSubcategoryControls} from '../components/ProductSubcategoryGroups.jsx';
+import {groupProductsBySubcategory,loadProductListRows} from '../lib/productSubcategories.js';
 import StatusBadge from "../components/StatusBadge.jsx";
 import EditMasterLink from "../components/EditMasterLink.jsx";
 import BulkTools from "../components/BulkTools.jsx";
@@ -30,6 +32,8 @@ import CreateLookupButton, {
 import { api, apiBlob, getUser } from "../lib/api.js";
 import {currentFinancialYear,financialYearOptions} from "../lib/financialYear.js";
 import { isAdminUser } from "../lib/adminVisibility.js";
+
+const PRODUCT_LAYOUT_GROUPS=[{title:"Product fields",unit:"px",min:100,max:1200,fields:[["category", "1. Category"], ["subCategory", "2. Sub Category"], ["warehouseId", "3. Warehouse"], ["name", "4. Product Name"], ["sku", "SKU"], ["barcode", "Barcode / GTIN"], ["status", "Status"], ["basicUnit", "Basic Unit"], ["packingUnit", "Packing Unit"], ["qtyInBag", "Quantity in Bag / Pack"], ["minStockAlert", "Min Stock Alert"], ["purchaseEnabled", "Auto Purchase Trigger"], ["purchaseTrendOverride", "Trend Override"], ["purchaseTargetStock", "Target / Full Stock"], ["purchaseLeadDays", "Supplier Lead Time (Days)"], ["purchaseSafetyDays", "Safety Stock Days"], ["purchaseMoq", "MOQ"], ["purchaseOrderMultiple", "Order Multiple"], ["hsnCode", "HSN / SAC"], ["hsnDescription", "HSN Description"], ["gstRate", "GST Rate %"], ["openingStock", "Opening Stock"], ["currentStock", "Current Stock"], ["openingRate", "Opening Rate"], ["stockOpeningYear", "Financial Year for Stock Opening"], ["fyOpeningQuantity", "FY Opening Quantity"], ["fyOpeningRate", "FY Opening Rate"], ["lastPurchasePrice", "Last Purchase Price"], ["averagePurchasePrice", "Average Purchase Price"], ["landedCost", "Landed Cost"], ["mrp", "MRP"], ["salePrice", "Default Sale Price"], ["minimumProfitPct", "Minimum Profit %"]]}];
 
 const blank = {
   sku: "",
@@ -282,6 +286,8 @@ function ProductMediaCard({ item, onRemove, disabled = false }) {
       >
         {isImage && previewUrl ? (
           <img
+            loading="lazy"
+            decoding="async"
             src={previewUrl}
             alt={name}
             style={{ width: "100%", height: "100%", objectFit: "contain" }}
@@ -330,10 +336,13 @@ function ProductMediaCard({ item, onRemove, disabled = false }) {
 }
 
 export default function ProductPage() {
+  const navigate=useNavigate(),location=useLocation(),routeParams=useParams();
+  const routeCreate=location.pathname.endsWith("/products/create"),routeEditId=routeParams.productId||"";
+  const closeEditor=()=>{setShow(false);if(routeCreate||routeEditId)navigate("/dms/products");};
   const admin = isAdminUser();
   const [rows, setRows] = useState([]);
   const [q, setQ] = useState("");
-  const [show, setShow] = useState(false);
+  const [show, setShow] = useState(routeCreate||Boolean(routeEditId));
   const [edit, setEdit] = useState(null);
   const [form, setForm] = useState(blank);
   const [stockOpeningFY,setStockOpeningFY]=useState(currentFinancialYear());
@@ -351,8 +360,9 @@ export default function ProductPage() {
   const [skuManual, setSkuManual] = useState(false);
   const [barcodeManual, setBarcodeManual] = useState(false);
   const [selected, setSelected] = useState([]);
-  const [page, setPage] = useState(1);
-  const [meta, setMeta] = useState({ page: 1, pages: 1, total: 0 });
+  const [productListBusy,setProductListBusy]=useState(false),[appliedQuery,setAppliedQuery]=useState(''),[expandedGroups,setExpandedGroups]=useState({});
+  const productListRequest=useRef(0);
+  const subcategoryCount=useMemo(()=>groupProductsBySubcategory(rows).length,[rows]);
   const [productMedia, setProductMedia] = useState([]);
   const [pendingProductFiles, setPendingProductFiles] = useState([]);
   const [productMediaBusy, setProductMediaBusy] = useState(false);
@@ -375,23 +385,19 @@ export default function ProductPage() {
   const barcodeManualRef = useRef(false);
   const productMediaInput = useRef(null);
 
-  const load = async (next = page) => {
+  const load = async () => {
+    const request=++productListRequest.current,search=q.trim();
+    const isCurrent=()=>request===productListRequest.current;
+    setProductListBusy(true);
     try {
-      const data = await api(
-        `/products?q=${encodeURIComponent(q)}&page=${next}&limit=50`,
-      );
-      setRows(data.items || []);
-      setMeta(
-        data.meta || {
-          page: next,
-          pages: 1,
-          total: (data.items || []).length,
-        },
-      );
-      setPage(data.meta?.page || next);
+      const items=await loadProductListRows(page=>api(`/products?q=${encodeURIComponent(search)}&page=${page}&limit=200`),isCurrent);
+      if(!isCurrent()||!items)return;
+      setRows(items);setAppliedQuery(search);
+      const ids=new Set(items.map(item=>String(item._id)));
+      setSelected(current=>current.filter(id=>ids.has(String(id))));
     } catch (error) {
-      setMsg(error.message);
-    }
+      if(isCurrent())setMsg(error.message);
+    }finally{if(isCurrent())setProductListBusy(false);}
   };
 
   const downloadProductListExcel = async () => {
@@ -429,9 +435,11 @@ export default function ProductPage() {
       .catch(() => {});
 
   useEffect(() => {
-    load(1);
+    load();
     loadMasters();
+    return()=>{productListRequest.current++;};
   }, []);
+  useEffect(()=>{setExpandedGroups({});},[appliedQuery]);
 
   const currentCategory = useMemo(
     () =>
@@ -484,6 +492,10 @@ export default function ProductPage() {
     setIdentifierMsg("");
     setHsnMsg("");
     setShow(true);
+    if(!isLookupCreate()&&!getLookupEditId()) {
+      const target=row?._id?`/dms/products/${row._id}/edit`:"/dms/products/create";
+      if(location.pathname!==target)navigate(target);
+    }
   };
 
   useEffect(() => {
@@ -507,6 +519,14 @@ export default function ProductPage() {
       })();
     } else if (isLookupCreate()) open(null);
   }, []);
+
+  useEffect(()=>{
+    let active=true;
+    if(routeEditId){setShow(true);api(`/products/${encodeURIComponent(routeEditId)}`).then(row=>{if(active)open(row?.item||row?.product||row);}).catch(e=>{if(active)setMsg(e.message);});}
+    else if(routeCreate){if(!show||edit)open(null);}
+    else if(!isLookupCreate()&&!getLookupEditId())setShow(false);
+    return()=>{active=false;};
+  },[location.pathname]);
 
   const applyHsn = (hsn) => {
     if (!hsn) return;
@@ -678,7 +698,7 @@ export default function ProductPage() {
       });
       setProductMedia((current) => current.filter((item) => item.fileId !== media.fileId));
       setMsg("Product image/file removed");
-      await load(page);
+      await load();
     } catch (error) {
       setMsg(error.message || "Unable to remove product image/file");
     } finally {
@@ -688,6 +708,7 @@ export default function ProductPage() {
 
   const save = async () => {
     try {
+      if (!String(form.category||"").trim() || !String(form.subCategory||"").trim()) throw new Error("Category and Sub Category are required");
       if (!form.warehouseId) throw new Error("Warehouse is required for Product");
       if (form.hsnCode && !form.hsnDescription) {
         throw new Error("Enter a valid HSN/SAC available in MASTER");
@@ -752,7 +773,7 @@ export default function ProductPage() {
           setMsg(
             `Product ${wasEditing ? "updated" : "created"}, but image/file upload failed: ${uploadError.message}`,
           );
-          await load(page);
+          await load();
           return;
         } finally {
           setProductMediaBusy(false);
@@ -760,7 +781,7 @@ export default function ProductPage() {
       }
 
       setMsg(wasEditing ? "Product updated" : "Product created");
-      setShow(false);
+      closeEditor();
       await load();
 
       if (isLookupCreate() || getLookupEditId()) {
@@ -785,7 +806,7 @@ export default function ProductPage() {
     if (!confirm(`Delete ${row.name}? This is allowed only when the product is not used in any transaction.`)) return;
     try {
       await api(`/products/${row._id}`, { method: "DELETE" });
-      if (closeEditor) setShow(false);
+      if (closeEditor) {setShow(false);navigate("/dms/products");}
       setMsg(`${row.name || "Product"} deleted`);
       await load();
     } catch (error) {
@@ -975,7 +996,7 @@ export default function ProductPage() {
         body: JSON.stringify({ rows: cleanRows }),
       });
       setBulkSummary(data);
-      await load(1);
+      await load();
       if (Array.isArray(data.rejectedRows) && data.rejectedRows.length) {
         const rejected = data.rejectedRows.map((row, index) => ({
           ...blank,
@@ -996,6 +1017,601 @@ export default function ProductPage() {
       setBulkBusy(false);
     }
   };
+
+  const productEditor=(<FormLayout formId="product" title="Product" groups={PRODUCT_LAYOUT_GROUPS} className="productFormLayout">
+    <section className="productStudio">
+      <header className="productStudioHeader"><div><span className="productEyebrow">PRODUCT MASTER</span><h1>{edit||routeEditId?"Edit product":"Create product"}</h1></div><div className="productStudioHeaderActions"><ScanAndFill documentType="PRODUCT" targetPath="/dms/products" onApply={applyProductScan}/><button className="btn ghost" type="button" onClick={closeEditor}>Back to products</button></div></header>
+      <FormLayoutControls/>
+      {msg&&<div className="resultBanner" role="status">{msg}</div>}
+      {hsnMsg&&/failed|not found|invalid|unable/i.test(hsnMsg)&&<div className="resultBanner bad" role="alert">{hsnMsg}</div>}
+
+<div className="productStages"><section className="productStage" id="product-stage-1"><div className="sectionLabel">1. Product details</div><div className="formGrid"><label data-invoice-field="category">
+                1. Category *
+                <div className="lookupSelectRow">
+                  <select required
+                    value={form.category}
+                    onChange={(event) =>
+                      setForm((current) => ({
+                        ...current,
+                        category: event.target.value,
+                        subCategory: "",
+                      }))
+                    }
+                  >
+                    <option value="">Select Category</option>
+                    {categories
+                      .filter((category) => category.status !== "INACTIVE")
+                      .map((category) => (
+                        <option key={category._id} value={category.name}>
+                          {category.name}
+                        </option>
+                      ))}
+                  </select>
+                  <CreateLookupButton
+                    to="/dms/product-categories"
+                    label="Create"
+                    resource="category"
+                    selectedValue={categories.find((category) => category.name === form.category || category.code === form.category)?._id || ""}
+                    onReturn={loadMasters}
+                  />
+                </div>
+              </label><label data-invoice-field="subCategory">
+                2. Sub Category *
+                <div className="lookupSelectRow">
+                  <select required
+                    value={form.subCategory}
+                    onChange={(event) => setField("subCategory", event.target.value)}
+                  >
+                    <option value="">Select Sub Category</option>
+                    {(currentCategory?.subcategories || [])
+                      .filter((subCategory) => subCategory.status !== "INACTIVE")
+                      .map((subCategory, index) => (
+                        <option key={index} value={subCategory.name}>
+                          {subCategory.name}
+                        </option>
+                      ))}
+                  </select>
+                  <CreateLookupButton
+                    to="/dms/product-categories"
+                    label="Create"
+                    resource="category"
+                    selectedValue={currentCategory?._id || ""}
+                    onReturn={loadMasters}
+                    title="Create Category / Sub Category"
+                  />
+                </div>
+              </label><label data-invoice-field="warehouseId">
+                3. Warehouse *
+                <select value={form.warehouseId || ""} onChange={(event) => setField("warehouseId", event.target.value)}>
+                  <option value="">Select Warehouse</option>
+                  {warehouses.map((warehouse) => (
+                    <option key={warehouse._id} value={warehouse._id}>
+                      {warehouse.title || warehouse.reference || warehouse.name || "Warehouse"}
+                    </option>
+                  ))}
+                </select>
+                
+              </label><label data-invoice-field="name">
+                4. Product Name *
+                <input value={form.name} onChange={(event) => setField("name", event.target.value)} />
+              </label><label data-invoice-field="sku">
+                SKU *
+                <div className="lookupSelectRow">
+                  <input
+                    value={form.sku}
+                    onChange={(event) => {
+                      setSkuManual(true);
+                      skuManualRef.current = true;
+                      setField("sku", event.target.value.toUpperCase());
+                    }}
+                    placeholder="Auto: Category-SubCategory-Product Name"
+                  />
+                  <button
+                    className="btn ghost"
+                    type="button"
+                    disabled={identifierLoading || !form.name}
+                    onClick={() => {
+                      setSkuManual(false);
+                      skuManualRef.current = false;
+                      requestIdentifiers({ forceSku: true });
+                    }}
+                  >
+                    Auto
+                  </button>
+                </div>
+                
+              </label><label data-invoice-field="barcode">
+                Barcode / GTIN
+                <div className="lookupSelectRow">
+                  <input
+                    value={form.barcode || ""}
+                    onChange={(event) => {
+                      setBarcodeManual(true);
+                      barcodeManualRef.current = true;
+                      setForm((current) => ({
+                        ...current,
+                        barcode: event.target.value.trim(),
+                        barcodeSource: "MANUAL",
+                      }));
+                    }}
+                    placeholder="Auto-generated / allocated"
+                  />
+                  <button
+                    className="btn ghost"
+                    type="button"
+                    disabled={identifierLoading || !form.name}
+                    onClick={() => {
+                      setBarcodeManual(false);
+                      barcodeManualRef.current = false;
+                      requestIdentifiers({ forceBarcode: true });
+                    }}
+                  >
+                    Auto
+                  </button>
+                </div>
+                
+              </label><label data-invoice-field="status">
+                Status
+                <select value={form.status} onChange={(event) => setField("status", event.target.value)}>
+                  <option>ACTIVE</option>
+                  <option>INACTIVE</option>
+                </select>
+                
+              </label></div>
+            </section><section className="productStage" id="product-stage-2"><div className="sectionLabel">2. Unit & Packing</div>
+            <div className="formGrid">
+              <label data-invoice-field="basicUnit">
+                Basic Unit *
+                <div className="lookupSelectRow">
+                  <select
+                    value={form.basicUnit}
+                    onChange={(event) => setField("basicUnit", event.target.value)}
+                  >
+                    <option value="PCS">PCS</option>
+                    {units.map((unit) => (
+                      <option key={unit._id} value={unit.code}>
+                        {unit.code} — {unit.name}
+                      </option>
+                    ))}
+                  </select>
+                  <CreateLookupButton
+                    to="/dms/units"
+                    label="Create"
+                    resource="unit"
+                    selectedValue={units.find((unit) => String(unit.code) === String(form.basicUnit))?._id || ""}
+                    onReturn={loadMasters}
+                  />
+                </div>
+              </label>
+
+              <label data-invoice-field="packingUnit">
+                Packing Unit
+                <div className="lookupSelectRow">
+                  <select
+                    value={form.packingUnit || ""}
+                    onChange={(event) => setField("packingUnit", event.target.value)}
+                  >
+                    <option value="">None</option>
+                    {units.map((unit) => (
+                      <option key={unit._id} value={unit.code}>
+                        {unit.name || unit.code}
+                      </option>
+                    ))}
+                  </select>
+                  <CreateLookupButton
+                    to="/dms/units"
+                    label="Create"
+                    resource="unit"
+                    selectedValue={units.find((unit) => String(unit.code) === String(form.packingUnit))?._id || ""}
+                    onReturn={loadMasters}
+                  />
+                </div>
+              </label>
+
+              <label data-invoice-field="qtyInBag">
+                Quantity in Bag / Pack
+                <input
+                  type="number"
+                  min="0"
+                  value={form.qtyInBag}
+                  onChange={(event) => setField("qtyInBag", Number(event.target.value))}
+                />
+                
+              </label>
+
+              <label data-invoice-field="minStockAlert">
+                Min Stock Alert
+                <input
+                  type="number"
+                  value={form.minStockAlert}
+                  onChange={(event) => setField("minStockAlert", Number(event.target.value))}
+                />
+              </label>
+            </div>
+
+            </section><section className="productStage" id="product-stage-3"><div className="sectionLabel">3. Purchase AI Automation</div>
+            <div className="formGrid">
+              <label data-invoice-field="purchaseEnabled">
+                Auto Purchase Trigger
+                <select
+                  value={form.purchaseAutomation?.enabled === false ? "OFF" : "ON"}
+                  onChange={(event) =>
+                    setForm((current) => ({
+                      ...current,
+                      purchaseAutomation: {
+                        ...blank.purchaseAutomation,
+                        ...(current.purchaseAutomation || {}),
+                        enabled: event.target.value === "ON",
+                      },
+                    }))
+                  }
+                >
+                  <option value="ON">Enabled</option>
+                  <option value="OFF">Disabled</option>
+                </select>
+                
+              </label>
+              <label data-invoice-field="purchaseTrendOverride">
+                Trend Override
+                <select
+                  value={form.purchaseAutomation?.trendOverride || "AUTO"}
+                  onChange={(event) =>
+                    setForm((current) => ({
+                      ...current,
+                      purchaseAutomation: {
+                        ...blank.purchaseAutomation,
+                        ...(current.purchaseAutomation || {}),
+                        trendOverride: event.target.value,
+                      },
+                    }))
+                  }
+                >
+                  <option value="AUTO">AI Auto</option>
+                  <option value="HIGH">High — Trigger at 30%</option>
+                  <option value="MEDIUM">Medium — Trigger at 10%</option>
+                  <option value="LOW">Low — Trigger at 5%</option>
+                </select>
+                
+              </label>
+              <label data-invoice-field="purchaseTargetStock">
+                Target / Full Stock
+                <input
+                  type="number"
+                  min="0"
+                  value={form.purchaseAutomation?.targetStock ?? 0}
+                  onChange={(event) =>
+                    setForm((current) => ({
+                      ...current,
+                      purchaseAutomation: { ...blank.purchaseAutomation, ...(current.purchaseAutomation || {}), targetStock: Number(event.target.value) },
+                    }))
+                  }
+                />
+                
+              </label>
+              <label data-invoice-field="purchaseLeadDays">
+                Supplier Lead Time (Days)
+                <input
+                  type="number" min="1" value={form.purchaseAutomation?.leadDays ?? 7}
+                  onChange={(event) => setForm((current) => ({ ...current, purchaseAutomation: { ...blank.purchaseAutomation, ...(current.purchaseAutomation || {}), leadDays: Number(event.target.value) } }))}
+                />
+              </label>
+              <label data-invoice-field="purchaseSafetyDays">
+                Safety Stock Days
+                <input
+                  type="number" min="0" value={form.purchaseAutomation?.safetyDays ?? 7}
+                  onChange={(event) => setForm((current) => ({ ...current, purchaseAutomation: { ...blank.purchaseAutomation, ...(current.purchaseAutomation || {}), safetyDays: Number(event.target.value) } }))}
+                />
+              </label>
+              <label data-invoice-field="purchaseMoq">
+                MOQ
+                <input
+                  type="number" min="1" value={form.purchaseAutomation?.moq ?? 1}
+                  onChange={(event) => setForm((current) => ({ ...current, purchaseAutomation: { ...blank.purchaseAutomation, ...(current.purchaseAutomation || {}), moq: Number(event.target.value) } }))}
+                />
+              </label>
+              <label data-invoice-field="purchaseOrderMultiple">
+                Order Multiple
+                <input
+                  type="number" min="1" value={form.purchaseAutomation?.orderMultiple ?? 1}
+                  onChange={(event) => setForm((current) => ({ ...current, purchaseAutomation: { ...blank.purchaseAutomation, ...(current.purchaseAutomation || {}), orderMultiple: Number(event.target.value) } }))}
+                />
+                
+              </label>
+            </div>
+
+            </section><section className="productStage" id="product-stage-4"><div className="sectionLabel">4. Tax</div>
+            <div className="formGrid">
+              <label data-invoice-field="hsnCode" className="hsnSmartField">
+                HSN / SAC
+                <div className="hsnSmartInput">
+                  <input
+                    value={form.hsnCode || ""}
+                    inputMode="numeric"
+                    autoComplete="off"
+                    onFocus={() => form.hsnCode && setHsnSuggestOpen(true)}
+                    onChange={(event) => {
+                      const code = normalizedHsn(event.target.value);
+                      setForm((current) => ({ ...current, hsnCode: code, hsnDescription: "", gstRate: 0 }));
+                    }}
+                    placeholder="Type 44, 4411 or full HSN"
+                  />
+                  {hsnLoading && <span className="hsnMiniLoader">…</span>}
+                </div>
+                {hsnSuggestOpen && hsnSuggestions.length > 0 && (
+                  <div className="hsnSuggestionList">
+                    {hsnSuggestions.map((hsn) => (
+                      <button key={`${hsn.code}-${hsn._id || ""}`} type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => applyHsn(hsn)}>
+                        <strong>{hsn.code}</strong>
+                        <span>{hsn.description || "No description"}</span>
+                        
+                      </button>
+                    ))}
+                  </div>
+                )}
+                
+              </label>
+
+              <label data-invoice-field="hsnDescription" className="wideField">
+                HSN Description
+                <textarea
+                  className="hsnDescriptionBox"
+                  rows="3"
+                  value={form.hsnDescription || ""}
+                  readOnly
+                  placeholder="Full HSN description will appear here"
+                />
+                
+              </label>
+
+              <label data-invoice-field="gstRate">
+                GST Rate %
+                <input
+                  type="number"
+                  min="0"
+                  max="100"
+                  step="0.01"
+                  value={Number(form.gstRate || 0)}
+                  onChange={(event) => setField("gstRate", Number(event.target.value))}
+                />
+                
+              </label>
+            </div>
+
+            </section><section className="productStage" id="product-stage-5"><div className="sectionLabel">5. Stock & Purchase Cost</div>
+            <div className="formGrid">
+              <label data-invoice-field="openingStock">
+                Opening Stock
+                <input
+                  type="number"
+                  value={form.openingStock}
+                  onChange={(event) => setField("openingStock", Number(event.target.value))}
+                />
+              </label>
+              <label data-invoice-field="openingRate">
+                Opening Rate
+                <input
+                  type="number"
+                  step="0.01"
+                  value={form.openingRate}
+                  onChange={(event) => {
+                    const value = Number(event.target.value);
+                    setForm((current) => ({
+                      ...current,
+                      openingRate: value,
+                      ...(!edit && !current.averagePurchasePrice
+                        ? { averagePurchasePrice: value }
+                        : {}),
+                      ...(!edit && !current.landedCost ? { landedCost: value } : {}),
+                    }));
+                  }}
+                />
+              </label>
+              {admin && <>
+                <label data-invoice-field="stockOpeningYear">Financial Year for Stock Opening
+                  <select value={stockOpeningFY} onChange={event=>setStockOpeningFY(event.target.value)}>
+                    {[...new Set([...stockYears,...Object.keys(form.openingStockByFY||{})])].sort().reverse().map(y=><option key={y} value={y}>{y}</option>)}
+                  </select>
+                  
+                </label>
+                <label data-invoice-field="fyOpeningQuantity">FY Opening Quantity
+                  <input type="number" min="0" step="0.001"
+                    value={form.openingStockByFY?.[stockOpeningFY]?.qty ?? (typeof form.openingStockByFY?.[stockOpeningFY]==='number' ? form.openingStockByFY[stockOpeningFY] : '')}
+                    placeholder="Not set"
+                    onChange={event=>setForm(prev=>{
+                      const original=prev.openingStockByFY?.[stockOpeningFY];
+                      const row=original&&typeof original==='object'?original:{qty:Number(original||0),rate:Number(prev.openingRate||0)};
+                      return {...prev,openingStockByFY:{...(prev.openingStockByFY||{}),[stockOpeningFY]:{...row,qty:Number(event.target.value)}}};
+                    })}/>
+                </label>
+                <label data-invoice-field="fyOpeningRate">FY Opening Rate
+                  <input type="number" min="0" step="0.01"
+                    value={form.openingStockByFY?.[stockOpeningFY]?.rate ?? ''}
+                    placeholder="Not set"
+                    onChange={event=>setForm(prev=>{
+                      const original=prev.openingStockByFY?.[stockOpeningFY];
+                      const row=original&&typeof original==='object'?original:{qty:Number(original||0)};
+                      return {...prev,openingStockByFY:{...(prev.openingStockByFY||{}),[stockOpeningFY]:{...row,rate:Number(event.target.value)}}};
+                    })}/>
+                </label>
+              </>}
+              <label data-invoice-field="lastPurchasePrice">
+                Last Purchase Price
+                <input type="number" value={Number(form.lastPurchasePrice || 0)} readOnly />
+              </label>
+              <label data-invoice-field="averagePurchasePrice">
+                Average Purchase Price
+                <input
+                  type="number"
+                  value={Number(form.averagePurchasePrice || 0)}
+                  readOnly={Boolean(edit)}
+                  onChange={(event) =>
+                    setField("averagePurchasePrice", Number(event.target.value))
+                  }
+                />
+                
+              </label>
+              <label data-invoice-field="landedCost">
+                Landed Cost
+                <input
+                  type="number"
+                  step="0.01"
+                  value={form.landedCost}
+                  onChange={(event) => setField("landedCost", Number(event.target.value))}
+                />
+                
+              </label>
+              <label data-invoice-field="currentStock">
+                Current Stock
+                <input
+                  type="number"
+                  value={Number(
+                    edit
+                      ? Number(edit.currentStock ?? edit.openingStock ?? 0) +
+                          (Number(form.openingStock || 0) - Number(edit.openingStock || 0))
+                      : form.currentStock ?? form.openingStock ?? 0,
+                  )}
+                  readOnly
+                />
+                
+              </label>
+            </div>
+
+            </section><section className="productStage" id="product-stage-6"><div className="sectionLabel">6. {admin ? "Selling & Profit" : "Selling"}</div>
+            <div className="formGrid">
+              <label data-invoice-field="mrp">
+                MRP
+                <input
+                  type="number"
+                  step="0.01"
+                  value={form.mrp}
+                  onChange={(event) => setField("mrp", Number(event.target.value))}
+                />
+              </label>
+              <label data-invoice-field="salePrice">
+                Default Sale Price
+                <input
+                  type="number"
+                  step="0.01"
+                  value={form.salePrice}
+                  onChange={(event) => setField("salePrice", Number(event.target.value))}
+                />
+              </label>
+              {admin && <label data-invoice-field="minimumProfitPct">
+                Minimum Profit %
+                <input
+                  type="number"
+                  value={form.minimumProfitPct}
+                  onChange={(event) =>
+                    setField("minimumProfitPct", Number(event.target.value))
+                  }
+                />
+              </label>}
+            </div>
+
+            </section><section className="productStage" id="product-stage-7"><div className="sectionLabel">7. Product Images / Files</div>
+            <div
+              style={{
+                border: "1px solid var(--border,#e5e7eb)",
+                borderRadius: 10,
+                padding: 12,
+                marginBottom: 14,
+                background: "var(--surface,#fff)",
+              }}
+            >
+              <div style={{ display: "flex", justifyContent: "space-between", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
+                <div>
+                  <strong>Multiple product images/files</strong>
+                  <div className="tableSubText" style={{ marginTop: 3 }}>
+                    JPG, JPEG, PNG, WEBP, AVIF, SVG or PDF • maximum 2 MB per file
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="btn ghost"
+                  disabled={productMediaBusy}
+                  onClick={() => productMediaInput.current?.click()}
+                >
+                  <Upload size={15} /> Add Images / Files
+                </button>
+                <input
+                  ref={productMediaInput}
+                  hidden
+                  type="file"
+                  multiple
+                  accept={PRODUCT_MEDIA_ACCEPT}
+                  onChange={(event) => {
+                    addProductFiles(event.target.files);
+                    event.target.value = "";
+                  }}
+                />
+              </div>
+
+              {(productMedia.length || pendingProductFiles.length) ? (
+                <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 12 }}>
+                  {productMedia.map((media) => (
+                    <ProductMediaCard
+                      key={media.fileId}
+                      item={media}
+                      disabled={productMediaBusy}
+                      onRemove={() => removeSavedProductMedia(media)}
+                    />
+                  ))}
+                  {pendingProductFiles.map((file, index) => (
+                    <ProductMediaCard
+                      key={`${file.name}-${file.size}-${file.lastModified}-${index}`}
+                      item={{
+                        file,
+                        originalName: file.name,
+                        mimeType: file.type,
+                        size: file.size,
+                      }}
+                      disabled={productMediaBusy}
+                      onRemove={() =>
+                        setPendingProductFiles((current) => current.filter((_, fileIndex) => fileIndex !== index))
+                      }
+                    />
+                  ))}
+                </div>
+              ) : (
+                <div style={{ marginTop: 12, padding: 16, textAlign: "center", border: "1px dashed #cbd5e1", borderRadius: 9, color: "#64748b", fontSize: 12 }}>
+                  No product images/files added yet.
+                </div>
+              )}
+            </div>
+
+</section></div>
+            <div className="formActions productEditorActions">
+              {edit && (
+                <button className="btn danger productDeleteBtn" type="button" onClick={() => del(edit, { closeEditor: true })}>
+                  <Trash2 size={16} />
+                  Delete Product
+                </button>
+              )}
+              <div className="productEditorMainActions">
+                <button className="btn ghost" onClick={closeEditor}>
+                  Cancel
+                </button>
+                <button
+                  className="btn primary"
+                  disabled={
+                    productMediaBusy ||
+                    !form.sku ||
+                    !form.name ||
+                    !form.category ||
+                    !form.subCategory ||
+                    !form.basicUnit ||
+                    !form.warehouseId ||
+                    (form.hsnCode && !form.hsnDescription)
+                  }
+                  onClick={save}
+                >
+                  {productMediaBusy ? "Uploading..." : edit ? "Update Product" : "Save Product"}
+                </button>
+              </div>
+            </div>
+    </section>
+  </FormLayout>);
+  if(show)return productEditor;
 
   return (
     <>
@@ -1402,640 +2018,6 @@ export default function ProductPage() {
         </div>
       )}
 
-      {show && (
-        <div className="modalOverlay">
-          <section className="panel modalPanel extraWideModal productEditor">
-            <div className="formTitle">
-              <div>
-                <h3>
-                  <PackagePlus size={19} />
-                  {edit ? "Edit Product" : "Create Product"}
-                </h3>
-                <span>
-                  Build the product master once — warehouse, HSN, units, barcode and costing stay connected everywhere.
-                </span>
-              </div>
-              <div className="formTitleActions"><ScanAndFill documentType="PRODUCT" targetPath="/dms/products" onApply={applyProductScan}/><button className="iconBtn" onClick={() => setShow(false)}><X /></button></div>
-            </div>
-
-            <div className="sectionLabel">1. Product Identity</div>
-            <div className="formGrid">
-              <label>
-                SKU *
-                <div className="lookupSelectRow">
-                  <input
-                    value={form.sku}
-                    onChange={(event) => {
-                      setSkuManual(true);
-                      skuManualRef.current = true;
-                      setField("sku", event.target.value.toUpperCase());
-                    }}
-                    placeholder="Auto: Category-SubCategory-Product Name"
-                  />
-                  <button
-                    className="btn ghost"
-                    type="button"
-                    disabled={identifierLoading || !form.name}
-                    onClick={() => {
-                      setSkuManual(false);
-                      skuManualRef.current = false;
-                      requestIdentifiers({ forceSku: true });
-                    }}
-                  >
-                    Auto
-                  </button>
-                </div>
-                <small>Auto logic: Category + Sub Category + Product Name. You can edit it.</small>
-              </label>
-
-              <label>
-                Product Name *
-                <input value={form.name} onChange={(event) => setField("name", event.target.value)} />
-              </label>
-
-              <label>
-                Category
-                <div className="lookupSelectRow">
-                  <select
-                    value={form.category}
-                    onChange={(event) =>
-                      setForm((current) => ({
-                        ...current,
-                        category: event.target.value,
-                        subCategory: "",
-                      }))
-                    }
-                  >
-                    <option value="">Select Category</option>
-                    {categories
-                      .filter((category) => category.status !== "INACTIVE")
-                      .map((category) => (
-                        <option key={category._id} value={category.name}>
-                          {category.name}
-                        </option>
-                      ))}
-                  </select>
-                  <CreateLookupButton
-                    to="/dms/product-categories"
-                    label="Create"
-                    resource="category"
-                    selectedValue={categories.find((category) => category.name === form.category || category.code === form.category)?._id || ""}
-                    onReturn={loadMasters}
-                  />
-                </div>
-              </label>
-
-              <label>
-                Sub Category
-                <div className="lookupSelectRow">
-                  <select
-                    value={form.subCategory}
-                    onChange={(event) => setField("subCategory", event.target.value)}
-                  >
-                    <option value="">Select Sub Category</option>
-                    {(currentCategory?.subcategories || [])
-                      .filter((subCategory) => subCategory.status !== "INACTIVE")
-                      .map((subCategory, index) => (
-                        <option key={index} value={subCategory.name}>
-                          {subCategory.name}
-                        </option>
-                      ))}
-                  </select>
-                  <CreateLookupButton
-                    to="/dms/product-categories"
-                    label="Create"
-                    resource="category"
-                    selectedValue={currentCategory?._id || ""}
-                    onReturn={loadMasters}
-                    title="Create Category / Sub Category"
-                  />
-                </div>
-              </label>
-
-              <label>
-                Warehouse *
-                <select value={form.warehouseId || ""} onChange={(event) => setField("warehouseId", event.target.value)}>
-                  <option value="">Select Warehouse</option>
-                  {warehouses.map((warehouse) => (
-                    <option key={warehouse._id} value={warehouse._id}>
-                      {warehouse.title || warehouse.reference || warehouse.name || "Warehouse"}
-                    </option>
-                  ))}
-                </select>
-                <small>Default warehouse used to divide and report this product stock.</small>
-              </label>
-
-              <label>
-                Barcode / GTIN
-                <div className="lookupSelectRow">
-                  <input
-                    value={form.barcode || ""}
-                    onChange={(event) => {
-                      setBarcodeManual(true);
-                      barcodeManualRef.current = true;
-                      setForm((current) => ({
-                        ...current,
-                        barcode: event.target.value.trim(),
-                        barcodeSource: "MANUAL",
-                      }));
-                    }}
-                    placeholder="Auto-generated / allocated"
-                  />
-                  <button
-                    className="btn ghost"
-                    type="button"
-                    disabled={identifierLoading || !form.name}
-                    onClick={() => {
-                      setBarcodeManual(false);
-                      barcodeManualRef.current = false;
-                      requestIdentifiers({ forceBarcode: true });
-                    }}
-                  >
-                    Auto
-                  </button>
-                </div>
-                <small>
-                  MASTER available GTIN/barcode is preferred. Otherwise DMS creates an internal
-                  EAN-13. Replace it with your official GS1 GTIN when required.
-                </small>
-              </label>
-
-              <label>
-                Status
-                <select value={form.status} onChange={(event) => setField("status", event.target.value)}>
-                  <option>ACTIVE</option>
-                  <option>INACTIVE</option>
-                </select>
-                {identifierMsg && <small>{identifierLoading ? "Generating..." : identifierMsg}</small>}
-              </label>
-            </div>
-
-            <div className="sectionLabel">2. Unit & Packing</div>
-            <div className="formGrid">
-              <label>
-                Basic Unit *
-                <div className="lookupSelectRow">
-                  <select
-                    value={form.basicUnit}
-                    onChange={(event) => setField("basicUnit", event.target.value)}
-                  >
-                    <option value="PCS">PCS</option>
-                    {units.map((unit) => (
-                      <option key={unit._id} value={unit.code}>
-                        {unit.code} — {unit.name}
-                      </option>
-                    ))}
-                  </select>
-                  <CreateLookupButton
-                    to="/dms/units"
-                    label="Create"
-                    resource="unit"
-                    selectedValue={units.find((unit) => String(unit.code) === String(form.basicUnit))?._id || ""}
-                    onReturn={loadMasters}
-                  />
-                </div>
-              </label>
-
-              <label>
-                Packing Unit
-                <div className="lookupSelectRow">
-                  <select
-                    value={form.packingUnit || ""}
-                    onChange={(event) => setField("packingUnit", event.target.value)}
-                  >
-                    <option value="">None</option>
-                    {units.map((unit) => (
-                      <option key={unit._id} value={unit.code}>
-                        {unit.name || unit.code}
-                      </option>
-                    ))}
-                  </select>
-                  <CreateLookupButton
-                    to="/dms/units"
-                    label="Create"
-                    resource="unit"
-                    selectedValue={units.find((unit) => String(unit.code) === String(form.packingUnit))?._id || ""}
-                    onReturn={loadMasters}
-                  />
-                </div>
-              </label>
-
-              <label>
-                Quantity in Bag / Pack
-                <input
-                  type="number"
-                  min="0"
-                  value={form.qtyInBag}
-                  onChange={(event) => setField("qtyInBag", Number(event.target.value))}
-                />
-                <small>Example: 100 PCS in 1 BAG</small>
-              </label>
-
-              <label>
-                Min Stock Alert
-                <input
-                  type="number"
-                  value={form.minStockAlert}
-                  onChange={(event) => setField("minStockAlert", Number(event.target.value))}
-                />
-              </label>
-            </div>
-
-            <div className="sectionLabel">3. Purchase AI Automation</div>
-            <div className="formGrid">
-              <label>
-                Auto Purchase Trigger
-                <select
-                  value={form.purchaseAutomation?.enabled === false ? "OFF" : "ON"}
-                  onChange={(event) =>
-                    setForm((current) => ({
-                      ...current,
-                      purchaseAutomation: {
-                        ...blank.purchaseAutomation,
-                        ...(current.purchaseAutomation || {}),
-                        enabled: event.target.value === "ON",
-                      },
-                    }))
-                  }
-                >
-                  <option value="ON">Enabled</option>
-                  <option value="OFF">Disabled</option>
-                </select>
-                <small>When enabled, this product participates in AI stock-trigger purchasing.</small>
-              </label>
-              <label>
-                Trend Override
-                <select
-                  value={form.purchaseAutomation?.trendOverride || "AUTO"}
-                  onChange={(event) =>
-                    setForm((current) => ({
-                      ...current,
-                      purchaseAutomation: {
-                        ...blank.purchaseAutomation,
-                        ...(current.purchaseAutomation || {}),
-                        trendOverride: event.target.value,
-                      },
-                    }))
-                  }
-                >
-                  <option value="AUTO">AI Auto</option>
-                  <option value="HIGH">High — Trigger at 30%</option>
-                  <option value="MEDIUM">Medium — Trigger at 10%</option>
-                  <option value="LOW">Low — Trigger at 5%</option>
-                </select>
-                <small>AI Auto classifies by recent sales velocity; manual override stays available.</small>
-              </label>
-              <label>
-                Target / Full Stock
-                <input
-                  type="number"
-                  min="0"
-                  value={form.purchaseAutomation?.targetStock ?? 0}
-                  onChange={(event) =>
-                    setForm((current) => ({
-                      ...current,
-                      purchaseAutomation: { ...blank.purchaseAutomation, ...(current.purchaseAutomation || {}), targetStock: Number(event.target.value) },
-                    }))
-                  }
-                />
-                <small>0 = AI derives target from sales, lead time, safety days and Min Stock Alert.</small>
-              </label>
-              <label>
-                Supplier Lead Time (Days)
-                <input
-                  type="number" min="1" value={form.purchaseAutomation?.leadDays ?? 7}
-                  onChange={(event) => setForm((current) => ({ ...current, purchaseAutomation: { ...blank.purchaseAutomation, ...(current.purchaseAutomation || {}), leadDays: Number(event.target.value) } }))}
-                />
-              </label>
-              <label>
-                Safety Stock Days
-                <input
-                  type="number" min="0" value={form.purchaseAutomation?.safetyDays ?? 7}
-                  onChange={(event) => setForm((current) => ({ ...current, purchaseAutomation: { ...blank.purchaseAutomation, ...(current.purchaseAutomation || {}), safetyDays: Number(event.target.value) } }))}
-                />
-              </label>
-              <label>
-                MOQ
-                <input
-                  type="number" min="1" value={form.purchaseAutomation?.moq ?? 1}
-                  onChange={(event) => setForm((current) => ({ ...current, purchaseAutomation: { ...blank.purchaseAutomation, ...(current.purchaseAutomation || {}), moq: Number(event.target.value) } }))}
-                />
-              </label>
-              <label>
-                Order Multiple
-                <input
-                  type="number" min="1" value={form.purchaseAutomation?.orderMultiple ?? 1}
-                  onChange={(event) => setForm((current) => ({ ...current, purchaseAutomation: { ...blank.purchaseAutomation, ...(current.purchaseAutomation || {}), orderMultiple: Number(event.target.value) } }))}
-                />
-                <small>AI rounds suggested quantity to this purchasing/packing multiple.</small>
-              </label>
-            </div>
-
-            <div className="sectionLabel">4. Tax</div>
-            <div className="formGrid">
-              <label className="hsnSmartField">
-                HSN / SAC
-                <div className="hsnSmartInput">
-                  <input
-                    value={form.hsnCode || ""}
-                    inputMode="numeric"
-                    autoComplete="off"
-                    onFocus={() => form.hsnCode && setHsnSuggestOpen(true)}
-                    onChange={(event) => {
-                      const code = normalizedHsn(event.target.value);
-                      setForm((current) => ({ ...current, hsnCode: code, hsnDescription: "", gstRate: 0 }));
-                    }}
-                    placeholder="Type 44, 4411 or full HSN"
-                  />
-                  {hsnLoading && <span className="hsnMiniLoader">…</span>}
-                </div>
-                {hsnSuggestOpen && hsnSuggestions.length > 0 && (
-                  <div className="hsnSuggestionList">
-                    {hsnSuggestions.map((hsn) => (
-                      <button key={`${hsn.code}-${hsn._id || ""}`} type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => applyHsn(hsn)}>
-                        <strong>{hsn.code}</strong>
-                        <span>{hsn.description || "No description"}</span>
-                        <small>GST {Number(hsn.gstRate || 0)}%</small>
-                      </button>
-                    ))}
-                  </div>
-                )}
-                <small className="hsnLookupHint">Type from the first digits. Example: 44 shows all HSN descriptions beginning with 44; keep typing to narrow the list.</small>
-              </label>
-
-              <label className="wideField">
-                HSN Description
-                <textarea
-                  className="hsnDescriptionBox"
-                  rows="3"
-                  value={form.hsnDescription || ""}
-                  readOnly
-                  placeholder="Full HSN description will appear here"
-                />
-                {hsnMsg && (
-                  <small
-                    className="hsnLookupHint"
-                    style={{ color: form.hsnDescription ? "#15803d" : "#b91c1c" }}
-                  >
-                    {hsnMsg}
-                  </small>
-                )}
-              </label>
-
-              <label>
-                GST Rate %
-                <input
-                  type="number"
-                  min="0"
-                  max="100"
-                  step="0.01"
-                  value={Number(form.gstRate || 0)}
-                  onChange={(event) => setField("gstRate", Number(event.target.value))}
-                />
-                <small className="hsnLookupHint">
-                  Auto-filled from HSN MASTER, but editable if a notified/product-specific rate
-                  needs correction.
-                </small>
-              </label>
-            </div>
-
-            <div className="sectionLabel">5. Stock & Purchase Cost</div>
-            <div className="formGrid">
-              <label>
-                Opening Stock
-                <input
-                  type="number"
-                  value={form.openingStock}
-                  onChange={(event) => setField("openingStock", Number(event.target.value))}
-                />
-              </label>
-              <label>
-                Opening Rate
-                <input
-                  type="number"
-                  step="0.01"
-                  value={form.openingRate}
-                  onChange={(event) => {
-                    const value = Number(event.target.value);
-                    setForm((current) => ({
-                      ...current,
-                      openingRate: value,
-                      ...(!edit && !current.averagePurchasePrice
-                        ? { averagePurchasePrice: value }
-                        : {}),
-                      ...(!edit && !current.landedCost ? { landedCost: value } : {}),
-                    }));
-                  }}
-                />
-              </label>
-              {admin && <>
-                <label>Financial Year for Stock Opening
-                  <select value={stockOpeningFY} onChange={event=>setStockOpeningFY(event.target.value)}>
-                    {[...new Set([...stockYears,...Object.keys(form.openingStockByFY||{})])].sort().reverse().map(y=><option key={y} value={y}>{y}</option>)}
-                  </select>
-                  <small>Enter an opening separately for a historical financial year without overwriting the current stock balance.</small>
-                </label>
-                <label>FY Opening Quantity
-                  <input type="number" min="0" step="0.001"
-                    value={form.openingStockByFY?.[stockOpeningFY]?.qty ?? (typeof form.openingStockByFY?.[stockOpeningFY]==='number' ? form.openingStockByFY[stockOpeningFY] : '')}
-                    placeholder="Not set"
-                    onChange={event=>setForm(prev=>{
-                      const original=prev.openingStockByFY?.[stockOpeningFY];
-                      const row=original&&typeof original==='object'?original:{qty:Number(original||0),rate:Number(prev.openingRate||0)};
-                      return {...prev,openingStockByFY:{...(prev.openingStockByFY||{}),[stockOpeningFY]:{...row,qty:Number(event.target.value)}}};
-                    })}/>
-                </label>
-                <label>FY Opening Rate
-                  <input type="number" min="0" step="0.01"
-                    value={form.openingStockByFY?.[stockOpeningFY]?.rate ?? ''}
-                    placeholder="Not set"
-                    onChange={event=>setForm(prev=>{
-                      const original=prev.openingStockByFY?.[stockOpeningFY];
-                      const row=original&&typeof original==='object'?original:{qty:Number(original||0)};
-                      return {...prev,openingStockByFY:{...(prev.openingStockByFY||{}),[stockOpeningFY]:{...row,rate:Number(event.target.value)}}};
-                    })}/>
-                </label>
-              </>}
-              <label>
-                Last Purchase Price
-                <input type="number" value={Number(form.lastPurchasePrice || 0)} readOnly />
-              </label>
-              <label>
-                Average Purchase Price
-                <input
-                  type="number"
-                  value={Number(form.averagePurchasePrice || 0)}
-                  readOnly={Boolean(edit)}
-                  onChange={(event) =>
-                    setField("averagePurchasePrice", Number(event.target.value))
-                  }
-                />
-                <small>Auto-updated by Purchase Invoice</small>
-              </label>
-              <label>
-                Landed Cost
-                <input
-                  type="number"
-                  step="0.01"
-                  value={form.landedCost}
-                  onChange={(event) => setField("landedCost", Number(event.target.value))}
-                />
-                <small>Auto-updated by Purchase Invoice</small>
-              </label>
-              <label>
-                Current Stock
-                <input
-                  type="number"
-                  value={Number(
-                    edit
-                      ? Number(edit.currentStock ?? edit.openingStock ?? 0) +
-                          (Number(form.openingStock || 0) - Number(edit.openingStock || 0))
-                      : form.currentStock ?? form.openingStock ?? 0,
-                  )}
-                  readOnly
-                />
-                {edit && Number(form.openingStock || 0) !== Number(edit.openingStock || 0) && (
-                  <small>
-                    Opening Stock change will adjust Current Stock by {Number(form.openingStock || 0) - Number(edit.openingStock || 0) >= 0 ? "+" : ""}
-                    {Number(form.openingStock || 0) - Number(edit.openingStock || 0)} on save.
-                  </small>
-                )}
-              </label>
-            </div>
-
-            <div className="sectionLabel">6. {admin ? "Selling & Profit" : "Selling"}</div>
-            <div className="formGrid">
-              <label>
-                MRP
-                <input
-                  type="number"
-                  step="0.01"
-                  value={form.mrp}
-                  onChange={(event) => setField("mrp", Number(event.target.value))}
-                />
-              </label>
-              <label>
-                Default Sale Price
-                <input
-                  type="number"
-                  step="0.01"
-                  value={form.salePrice}
-                  onChange={(event) => setField("salePrice", Number(event.target.value))}
-                />
-              </label>
-              {admin && <label>
-                Minimum Profit %
-                <input
-                  type="number"
-                  value={form.minimumProfitPct}
-                  onChange={(event) =>
-                    setField("minimumProfitPct", Number(event.target.value))
-                  }
-                />
-              </label>}
-            </div>
-
-            <div className="sectionLabel">7. Product Images / Files</div>
-            <div
-              style={{
-                border: "1px solid var(--border,#e5e7eb)",
-                borderRadius: 10,
-                padding: 12,
-                marginBottom: 14,
-                background: "var(--surface,#fff)",
-              }}
-            >
-              <div style={{ display: "flex", justifyContent: "space-between", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
-                <div>
-                  <strong>Multiple product images/files</strong>
-                  <div className="tableSubText" style={{ marginTop: 3 }}>
-                    JPG, JPEG, PNG, WEBP, AVIF, SVG or PDF • maximum 2 MB per file
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  className="btn ghost"
-                  disabled={productMediaBusy}
-                  onClick={() => productMediaInput.current?.click()}
-                >
-                  <Upload size={15} /> Add Images / Files
-                </button>
-                <input
-                  ref={productMediaInput}
-                  hidden
-                  type="file"
-                  multiple
-                  accept={PRODUCT_MEDIA_ACCEPT}
-                  onChange={(event) => {
-                    addProductFiles(event.target.files);
-                    event.target.value = "";
-                  }}
-                />
-              </div>
-
-              {(productMedia.length || pendingProductFiles.length) ? (
-                <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 12 }}>
-                  {productMedia.map((media) => (
-                    <ProductMediaCard
-                      key={media.fileId}
-                      item={media}
-                      disabled={productMediaBusy}
-                      onRemove={() => removeSavedProductMedia(media)}
-                    />
-                  ))}
-                  {pendingProductFiles.map((file, index) => (
-                    <ProductMediaCard
-                      key={`${file.name}-${file.size}-${file.lastModified}-${index}`}
-                      item={{
-                        file,
-                        originalName: file.name,
-                        mimeType: file.type,
-                        size: file.size,
-                      }}
-                      disabled={productMediaBusy}
-                      onRemove={() =>
-                        setPendingProductFiles((current) => current.filter((_, fileIndex) => fileIndex !== index))
-                      }
-                    />
-                  ))}
-                </div>
-              ) : (
-                <div style={{ marginTop: 12, padding: 16, textAlign: "center", border: "1px dashed #cbd5e1", borderRadius: 9, color: "#64748b", fontSize: 12 }}>
-                  No product images/files added yet.
-                </div>
-              )}
-            </div>
-
-            <div className="formActions productEditorActions">
-              {edit && (
-                <button className="btn danger productDeleteBtn" type="button" onClick={() => del(edit, { closeEditor: true })}>
-                  <Trash2 size={16} />
-                  Delete Product
-                </button>
-              )}
-              <div className="productEditorMainActions">
-                <button className="btn ghost" onClick={() => setShow(false)}>
-                  Cancel
-                </button>
-                <button
-                  className="btn primary"
-                  disabled={
-                    productMediaBusy ||
-                    !form.sku ||
-                    !form.name ||
-                    !form.basicUnit ||
-                    !form.warehouseId ||
-                    (form.hsnCode && !form.hsnDescription)
-                  }
-                  onClick={save}
-                >
-                  {productMediaBusy ? "Uploading..." : edit ? "Update Product" : "Save Product"}
-                </button>
-              </div>
-            </div>
-          </section>
-        </div>
-      )}
 
       <section className="panel">
         <div className="toolbar">
@@ -2045,9 +2027,9 @@ export default function ProductPage() {
               value={q}
               onChange={(event) => setQ(event.target.value)}
               onKeyDown={(event) =>
-                event.key === "Enter" && (setSelected([]), load(1))
+                event.key === "Enter" && !productListBusy && (setSelected([]), load())
               }
-              placeholder="Search SKU, product, category, HSN or barcode..."
+              placeholder="Search SKU, product, category, subcategory, HSN or barcode..."
             />
           </div>
           <button
@@ -2060,20 +2042,22 @@ export default function ProductPage() {
             <Download size={16} />
             {productListDownloading ? "Downloading..." : "Download List"}
           </button>
-          <button className="btn ghost" onClick={() => load()}>
+          <button className="btn ghost" disabled={productListBusy} onClick={() => load()}>
             <RefreshCw />
             Refresh
           </button>
-          <div className="recordCount">{meta.total || 0} records</div>
+          <ProductSubcategoryControls rows={rows} expanded={expandedGroups} onExpandedChange={setExpandedGroups} query={appliedQuery} busy={productListBusy}/>
+          <div className="recordCount">{productListBusy?'Loading...':`${rows.length} products / ${subcategoryCount} subcategories`}</div>
         </div>
 
-        <DataTable
-          selectable
+        <ProductSubcategoryGroups
           selectedIds={selected}
           onToggle={toggle}
           onToggleAll={toggleAll}
-          mobileCards
-          stickyFirstColumn
+          expanded={expandedGroups}
+          onExpandedChange={setExpandedGroups}
+          query={appliedQuery}
+          busy={productListBusy}
           columns={[
             { key: "name", label: "Product", render: (row) => <EditMasterLink onClick={() => open(row)}>{row.name || "—"}</EditMasterLink> },
             { key: "sku", label: "SKU" },
@@ -2153,36 +2137,7 @@ export default function ProductPage() {
           rows={rows}
         />
 
-        <div className="paginationBar">
-          <span>
-            Page {meta.page || page} of {Math.max(1, meta.pages || 1)} • {meta.total || 0}{" "}
-            records
-          </span>
-          <div>
-            <button
-              className="btn ghost"
-              disabled={(meta.page || page) <= 1}
-              onClick={() => {
-                setSelected([]);
-                load((meta.page || page) - 1);
-              }}
-            >
-              <ChevronLeft size={15} />
-              Previous
-            </button>
-            <button
-              className="btn ghost"
-              disabled={(meta.page || page) >= (meta.pages || 1)}
-              onClick={() => {
-                setSelected([]);
-                load((meta.page || page) + 1);
-              }}
-            >
-              Next
-              <ChevronRight size={15} />
-            </button>
-          </div>
-        </div>
+        <p className="productGroupStatus">Expand a subcategory to view its products. Selections stay available for bulk actions when a section is collapsed.</p>
       </section>
     </>
   );

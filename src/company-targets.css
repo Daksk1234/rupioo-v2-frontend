@@ -1,0 +1,30 @@
+.companyTargets{width:100%;min-width:0;padding:0;display:flex;flex-direction:column;gap:6px}
+.ctToolbar{display:flex;gap:6px;align-items:end;flex-wrap:wrap;margin:0;padding:0}
+.ctToolbar label{display:flex;flex-direction:column;gap:2px;font-size:10px;margin:0;min-width:100px}
+.ctToolbar select,.ctToolbar input{height:30px;padding:3px 7px;font-size:12px;border:1px solid #d9dfe8;border-radius:5px;background:white}
+.ctToolbar .ctScheme{flex:1;max-width:360px;min-width:180px}
+.ctToolbar .btn{padding:5px 9px;min-height:30px;font-size:11px}
+.ctToolbar small{font-size:10px;color:#64748b;align-self:center}
+.ctSecondary{align-items:center}.ctSecondary input{width:245px;max-width:100%}
+.ctMore{position:relative;font-size:11px;padding:7px;cursor:pointer}.ctMore>div{position:absolute;right:0;top:30px;background:white;z-index:20;border:1px solid #ddd;padding:6px;min-width:190px;box-shadow:0 4px 16px #0002;display:grid;gap:4px}
+.ctDraftMenu>div{min-width:280px;max-height:350px;overflow:auto}.ctDraftMenu button{text-align:left;display:flex;flex-direction:column;gap:4px;white-space:normal}.ctDraftMenu small{font-size:9px;color:#7f90a3}
+.ctSummary{display:flex;align-items:center;gap:12px;flex-wrap:wrap;background:#f4f6fb;border:1px solid #e4e8f0;border-radius:5px;padding:6px 9px;font-size:11px;line-height:1.35}
+.ctSummary b{font-size:13px;margin-left:4px}.ctSummary small{font-size:10px;color:#64748b;margin-left:auto}
+.ctMessage{padding:5px 8px;border-left:3px solid #6d4ee9;background:#f1edff;font-size:12px}
+.ctTableWrap{overflow:auto;max-height:calc(100vh - 225px);border:1px solid #e2e7ee;border-radius:5px;background:white}
+.ctTable{border-collapse:collapse;width:100%;min-width:940px;font-size:11px}
+.ctTable th{position:sticky;top:0;background:#eef1f8;z-index:1;font-size:10px;white-space:nowrap;text-align:left}
+.ctTable th,.ctTable td{padding:5px 7px;border-bottom:1px solid #edf0f5;line-height:1.35;vertical-align:middle}
+.ctTable td:first-child{min-width:220px;white-space:nowrap}.ctTable td:not(:first-child){white-space:nowrap}
+.ctTable td small{color:#64748b;font-size:9px}.ctTable .ctRoot{background:#f4f1ff;font-weight:700}
+.ctTable input{height:27px;width:100px;max-width:100%;padding:3px 5px;border:1px solid #d4daE4;border-radius:4px}
+.ctExpand{border:1px solid #d6dce7;border-radius:3px;background:white;width:18px;height:18px;margin-right:5px;line-height:14px;padding:0;cursor:pointer}.ctLeaf{display:inline-block;width:23px}
+.ctTextButton{border:0;background:none;color:#6044c9;padding:2px 5px;font-size:10px;cursor:pointer}.ctTextButton:hover{text-decoration:underline}
+.ctEmpty{font-size:12px;padding:18px 8px;border:1px dashed #d6dce7;border-radius:5px}
+.ctEditor{width:min(1080px,96vw);max-height:92vh;overflow:auto;margin:0!important;padding:12px!important;border-radius:9px!important;display:flex;flex-direction:column;gap:9px}
+.ctEditor .formGrid{gap:8px;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));margin:0}
+.ctEditor label{font-size:11px;display:flex;flex-direction:column;gap:3px}.ctEditor input,.ctEditor select{font-size:12px;padding:6px;min-height:30px}
+.ctEditor .formActions{margin:0;padding-top:7px;gap:6px}.ctEditor .formActions small{font-size:10px;margin-right:auto;max-width:440px}.ctEditor .btn{font-size:11px;padding:6px 10px}.ctEditor>small{font-size:11px;color:#64748b}
+.ctPreview{max-height:42vh;overflow:auto;border:1px solid #e3e7ee;border-radius:4px}.ctPreview .ctTable{min-width:650px}
+.ctMonthly{font-size:11px}.ctMonthly summary{cursor:pointer;font-weight:700;padding:5px 0}.ctMonthly .ctPreview{max-height:190px}.ctMonthly .ctTable td:first-child{min-width:90px}.ctMonthly tfoot th,.ctMonthly tfoot td{background:#f4f6fb;font-weight:700}.ctEditor input[readonly]{background:#f4f6fb;color:#64748b}
+@media(max-width:700px){.ctSummary{gap:6px}.ctSummary small{width:100%;margin:0}.ctTableWrap{max-height:calc(100vh - 300px)}.ctToolbar .ctScheme{max-width:none}.ctToolbar label{flex:1}.ctEditor .formGrid{grid-template-columns:repeat(2,minmax(0,1fr))}}

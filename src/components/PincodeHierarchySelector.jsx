@@ -25,7 +25,7 @@ function HierarchyCheckbox({checked=false,indeterminate=false,disabled=false,onC
   />;
 }
 
-export default function PincodeHierarchySelector({value=[],onChange,disabled=false,scopeUserId="",requireScope=false}){
+export default function PincodeHierarchySelector({value=[],onChange,disabled=false,scopeUserId="",requireScope=false,allowTextEntry=false}){
   const selected=useMemo(()=>new Set((value||[]).map(v=>String(v))),[value]);
   const[catalog,setCatalog]=useState([]);
   const[expandedStates,setExpandedStates]=useState(new Set());
@@ -34,6 +34,9 @@ export default function PincodeHierarchySelector({value=[],onChange,disabled=fal
   const[search,setSearch]=useState("");
   const[loading,setLoading]=useState(false);
   const[error,setError]=useState("");
+  const[pincodeText,setPincodeText]=useState("");
+  const[textFeedback,setTextFeedback]=useState(null);
+  const availablePincodes=useMemo(()=>new Set(catalog.map(row=>safeText(row.pincode))),[catalog]);
 
   useEffect(()=>{
     setCatalog([]);
@@ -42,6 +45,8 @@ export default function PincodeHierarchySelector({value=[],onChange,disabled=fal
     setActive({state:"",district:"",city:""});
     setSearch("");
     setError("");
+    setPincodeText("");
+    setTextFeedback(null);
     if(requireScope&&!scopeUserId)return;
 
     let cancelled=false;
@@ -100,6 +105,25 @@ export default function PincodeHierarchySelector({value=[],onChange,disabled=fal
   },[catalog]);
 
   const emit=next=>onChange?.(Array.from(new Set((next||[]).map(v=>String(v)))).sort((a,b)=>a.localeCompare(b)));
+
+  const addPincodeText=()=>{
+    if(disabled||loading||error)return;
+    const pins=[...new Set(pincodeText.split(/[,;\s]+/).filter(Boolean))];
+    if(!pins.length)return;
+    const invalid=pins.filter(pin=>!/^\d{6}$/.test(pin));
+    const unavailable=pins.filter(pin=>/^\d{6}$/.test(pin)&&!availablePincodes.has(pin));
+    if(invalid.length||unavailable.length){
+      setTextFeedback({error:true,message:[
+        invalid.length?`Enter six-digit pincodes. Invalid: ${invalid.join(", ")}.`:"",
+        unavailable.length?`Pincodes ${scopeUserId?"outside the reporting parent's coverage":"not found in the pincode list"}: ${unavailable.join(", ")}.`:"",
+      ].filter(Boolean).join(" ")});
+      return;
+    }
+    const added=pins.filter(pin=>!selected.has(pin)).length;
+    emit([...selected,...pins]);
+    setPincodeText("");
+    setTextFeedback({error:false,message:added?`${added} pincode(s) added to the selection.`:"These pincodes are already selected."});
+  };
 
   const selectionState=pins=>{
     const list=Array.from(new Set((pins||[]).map(String)));
@@ -168,6 +192,17 @@ export default function PincodeHierarchySelector({value=[],onChange,disabled=fal
       <div><MapPin size={16}/><strong>{selected.size.toLocaleString("en-IN")} pincode(s) selected</strong></div>
       {selected.size>0&&<button type="button" className="btn ghost compactBtn" disabled={disabled} onClick={clearAll}><X size={14}/>Clear All</button>}
     </div>
+
+    {allowTextEntry&&<div className="pinPickerTextEntry">
+      <label>Add pincodes separated by commas
+        <textarea rows={2} value={pincodeText} disabled={disabled||loading||Boolean(error)} placeholder="781001, 781002, 781003" onChange={e=>{setPincodeText(e.target.value);setTextFeedback(null)}}/>
+      </label>
+      <div className="masterActionRow">
+        <button type="button" className="btn primary compactBtn" disabled={disabled||loading||Boolean(error)||!pincodeText.trim()||!catalog.length} onClick={addPincodeText}>Add Pincodes</button>
+        <small>Enter six-digit pincodes, then click Add Pincodes to include them with your checkbox selections.{scopeUserId?" Only pincodes within the reporting parent's coverage can be added.":""}</small>
+      </div>
+      {textFeedback&&<div className={`resultBanner ${textFeedback.error?"bad":"good"}`} role={textFeedback.error?"alert":"status"}>{textFeedback.message}</div>}
+    </div>}
 
     <div className="pinPickerGrid">
       <aside className="pinPickerTree">
