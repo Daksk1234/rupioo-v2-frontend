@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   RefreshCw,
   Search,
@@ -51,8 +51,11 @@ const downloadBlob = async (path, fallbackName) => {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 };
 
-export default function LedgerPage({ page }) {
-  const access = accessForPath(page?.path || "/dms/ledger");
+export default function LedgerPage({ page, challan = false, onBack, onClose }) {
+  const access = accessForPath(challan ? "/dms/sales-invoices" : (page?.path || "/dms/ledger"));
+  const base = challan ? "/challans/ledger" : "/reports/ledger";
+  const label = challan ? "Challan Ledger" : "Ledger";
+  const generation = useRef(0);
   const [fy, setFy] = useState(currentFinancialYear());
   const [options, setOptions] = useState([]);
   const [optionSearch, setOptionSearch] = useState("");
@@ -95,7 +98,7 @@ export default function LedgerPage({ page }) {
   const loadOptions = async () => {
     setOptionsLoading(true);
     try {
-      const data = await api("/reports/ledger/options");
+      const data = await api(`${base}/options`);
       setOptions(Array.isArray(data?.items) ? data.items : []);
     } catch (error) {
       flash(error.message || "Unable to load ledger accounts", "bad");
@@ -106,15 +109,18 @@ export default function LedgerPage({ page }) {
   };
 
   const loadStatement = async (overrides = {}) => {
+    const request = ++generation.current;
     const nextValue = overrides.selectedValue ?? selectedValue;
     const entity = parseOptionValue(nextValue);
     if (!entity.entityId) {
       setStatement(null);
+      setLoading(false);
       return;
     }
     const nextFy = overrides.fy ?? fy;
     const nextFilters = overrides.filters ?? filters;
     setLoading(true);
+    setStatement(null);
     setMessage("");
     try {
       const qs = queryString({
@@ -124,14 +130,16 @@ export default function LedgerPage({ page }) {
         startDate: nextFilters.startDate,
         endDate: nextFilters.endDate,
       });
-      const data = await api(`/reports/ledger/statement?${qs}`);
+      const data = await api(`${base}/statement?${qs}`);
+      if(request !== generation.current) return;
       setStatement(data);
       setLedgerPage(1);
     } catch (error) {
+      if(request !== generation.current) return;
       setStatement(null);
       flash(error.message || "Unable to generate ledger", "bad");
     } finally {
-      setLoading(false);
+      if(request === generation.current) setLoading(false);
     }
   };
 
@@ -164,8 +172,8 @@ export default function LedgerPage({ page }) {
     if (!selected.entityId) return flash("Select a party/account first", "bad");
     try {
       await downloadBlob(
-        `/reports/ledger/export.xlsx?${fileQuery()}`,
-        `Ledger_${String(statement?.entity?.name || "Account").replace(/[^a-z0-9_-]+/gi, "_")}_${fy}.xlsx`,
+        `${base}/export.xlsx?${fileQuery()}`,
+        `${challan ? "Challan_Ledger" : "Ledger"}_${String(statement?.entity?.name || "Account").replace(/[^a-z0-9_-]+/gi, "_")}_${fy}.xlsx`,
       );
     } catch (error) {
       flash(error.message || "Excel download failed", "bad");
@@ -176,8 +184,8 @@ export default function LedgerPage({ page }) {
     if (!selected.entityId) return flash("Select a party/account first", "bad");
     try {
       await downloadBlob(
-        `/reports/ledger/pdf?${fileQuery()}`,
-        `Ledger_${String(statement?.entity?.name || "Account").replace(/[^a-z0-9_-]+/gi, "_")}_${fy}.pdf`,
+        `${base}/pdf?${fileQuery()}`,
+        `${challan ? "Challan_Ledger" : "Ledger"}_${String(statement?.entity?.name || "Account").replace(/[^a-z0-9_-]+/gi, "_")}_${fy}.pdf`,
       );
     } catch (error) {
       flash(error.message || "PDF download failed", "bad");
@@ -188,10 +196,11 @@ export default function LedgerPage({ page }) {
     if (selected.entityType !== "PARTY" || !selected.entityId) {
       return flash("Email is available for customer/supplier ledgers only", "bad");
     }
+    if(challan && !window.confirm("Email this non-accounting Challan Ledger to the selected party's registered email?")) return;
     setSending(true);
     setMessage("");
     try {
-      const result = await api("/reports/ledger/email", {
+      const result = await api(`${base}/email`, {
         method: "POST",
         body: JSON.stringify({
           financialYear: fy,
@@ -210,10 +219,10 @@ export default function LedgerPage({ page }) {
   };
 
   const openInvoice = async (row) => {
-    if (row?.sourceDocumentType !== "SALES_INVOICE" || !row?.sourceDocumentId) return;
+    if (row?.sourceDocumentType !== (challan ? "CHALLAN" : "SALES_INVOICE") || !row?.sourceDocumentId) return;
     try {
       const result = await apiBlob(
-        `/transactions/sales-invoices/${encodeURIComponent(row.sourceDocumentId)}/pdf?financialYear=${encodeURIComponent(fy)}`,
+        `${challan ? "/challans" : "/transactions/sales-invoices"}/${encodeURIComponent(row.sourceDocumentId)}/pdf?financialYear=${encodeURIComponent(fy)}`,
       );
       const blob = result?.blob instanceof Blob ? result.blob : result;
       if (!(blob instanceof Blob)) throw new Error("Invalid invoice PDF response");
@@ -283,8 +292,10 @@ export default function LedgerPage({ page }) {
       `}</style>
       {message && <div className={`resultBanner ${messageType === "bad" ? "bad" : "good"}`}>{message}</div>}
       <section className="panel oldLedgerPanel">
+        {challan && <div className="oldLedgerNoPrint" style={{marginBottom:8}}><b>CHALLAN LEDGER</b> — OPERATIONAL SETTLEMENT REGISTER — NOT GENERAL LEDGER</div>}
         <div className="oldLedgerNoPrint">
           <div className="oldLedgerToolbar">
+            {challan && <><button className="btn ghost" onClick={onBack}>BACK TO CHALLANS</button><button className="btn ghost" onClick={onClose}>CLOSE CHALLAN</button></>}
             <label className="oldLedgerField">
               Financial Year
               <select value={fy} onChange={(event) => onFyChange(event.target.value)}>
@@ -299,7 +310,7 @@ export default function LedgerPage({ page }) {
                 <input
                   value={optionSearch}
                   onChange={(event) => setOptionSearch(event.target.value)}
-                  placeholder="Search customer, supplier, user, bank or ledger..."
+                  placeholder={challan ? "Search party..." : "Search customer, supplier, user, bank or ledger..."}
                 />
               </div>
               <select value={selectedValue} onChange={(event) => onEntityChange(event.target.value)} disabled={optionsLoading}>
@@ -331,8 +342,8 @@ export default function LedgerPage({ page }) {
             <button className="btn ghost" onClick={() => loadStatement()} disabled={!selected.entityId || loading}>
               <RefreshCw /> Refresh
             </button>
-            <div data-column-studio-anchor="ledger" className="oldLedgerColumnsAnchor" />
-            <select className="oldLedgerActionSelect" aria-label="Export and share ledger" defaultValue="" disabled={!selected.entityId || loading || sending}
+            {!challan && <div data-column-studio-anchor="ledger" className="oldLedgerColumnsAnchor" />}
+            <select className="oldLedgerActionSelect" aria-label="Export and share ledger" defaultValue="" disabled={!selected.entityId || loading || sending || !statement}
               onChange={(event) => {
                 const action = event.target.value;
                 event.target.value = "";
@@ -345,7 +356,7 @@ export default function LedgerPage({ page }) {
               {access.download && <option value="excel">Excel</option>}
               {access.download && <option value="pdf">PDF</option>}
               {access.print && <option value="print">Print (Full FY)</option>}
-              <option value="mail" disabled={selected.entityType !== "PARTY"}>Send Mail</option>
+              {(!challan || access.download) && <option value="mail" disabled={selected.entityType !== "PARTY"}>Send Mail</option>}
             </select>
           </div>
         </div>
@@ -356,7 +367,7 @@ export default function LedgerPage({ page }) {
           {company.registeredAddress && <p>{company.registeredAddress}</p>}
           {(company.email || company.mobile) && <p>{[company.email, company.mobile].filter(Boolean).join(" | ")}</p>}
           {company.gstin && <p>GSTIN: {company.gstin}</p>}
-          <h3>{entity.name || "Party"} - Ledger ({statement?.financialYear || fy})</h3>
+          <h3>{entity.name || "Party"} - {label} ({statement?.financialYear || fy})</h3>
         </div>
 
         {!selected.entityId ? (
@@ -391,14 +402,14 @@ export default function LedgerPage({ page }) {
                   <td>{money(summary.openingDebit || summary.openingCredit)} {summary.openingDebit ? "DR" : summary.openingCredit ? "CR" : ""}</td>
                 </tr>
                 {rows.map((row, index) => {
-                  const canOpenInvoice = row.sourceDocumentType === "SALES_INVOICE" && row.sourceDocumentId;
+                  const canOpenInvoice = row.sourceDocumentType === (challan ? "CHALLAN" : "SALES_INVOICE") && row.sourceDocumentId && (!challan || access.print);
                   return (
                     <tr key={row.id || `${row.transactionId}-${index}`} className={index < (activePage-1)*pageSize || index >= activePage*pageSize ? "oldLedgerHiddenPage" : ""}>
                       <td>{dateOnly(row.date)}</td>
                       <td>{row.particular || entity.name || ""}</td>
                       <td>{row.voucherType || "-"}</td>
                       <td>
-                        <button className="oldLedgerVoucher" disabled={!canOpenInvoice} onClick={() => openInvoice(row)} title={canOpenInvoice ? "Open Sales Invoice PDF" : ""}>
+                        <button className="oldLedgerVoucher" disabled={!canOpenInvoice} onClick={() => openInvoice(row)} title={canOpenInvoice ? (challan ? "Open Challan PDF" : "Open Sales Invoice PDF") : ""}>
                           {row.voucherNo || "-"}
                         </button>
                       </td>
@@ -422,8 +433,8 @@ export default function LedgerPage({ page }) {
                   <td>Total</td>
                   <td />
                   <td />
-                  <td>{money(summary.balancedTotal)}</td>
-                  <td>{money(summary.balancedTotal)}</td>
+                  <td>{money(challan ? summary.totalDebit : summary.balancedTotal)}</td>
+                  <td>{money(challan ? summary.totalCredit : summary.balancedTotal)}</td>
                   <td />
                 </tr>
               </tbody>

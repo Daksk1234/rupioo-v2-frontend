@@ -1,0 +1,28 @@
+/* Scoped to Bank Statement / Cashbook. Reuse Sales Invoice month row treatment. */
+.bookInlineMonthTableWrap {
+  width: 100%; max-height: calc(100vh - 220px); overflow: auto;
+  border: 1px solid #e3e6ed; border-radius: 11px; background: #fff;
+}
+.bookInlineMonthTableWrap .bookInlineMonthTable {
+  font-variant-numeric: tabular-nums;
+}
+.bookInlineMonthTableWrap .bookInlineMonthTable > thead > tr > th {
+  position: sticky; top: 0; z-index: 4; background: #f5f7fa;
+  padding: 6px 7px !important; border-bottom: 1px solid #dfe3ea;
+}
+.bookInlineMonthTableWrap .bookInlineMonthTable > tbody > tr.bookInlineMonthRow > td {
+  padding: 5px 8px !important; text-align: left !important;
+  background: color-mix(in srgb, var(--ui-accent-soft, #eef1ff) 78%, #fff);
+  border-bottom: 1px solid #eef0f4;
+}
+.bookInlineMonthToggle {
+  display: inline-flex; align-items: center; gap: 6px; border: 0;
+  padding: 0; background: transparent; color: #2f3442; cursor: pointer;
+  font: inherit; text-align: left; min-height: 20px; white-space: nowrap;
+}
+.bookInlineMonthToggle small { font-size: 9px; color: #74798a; margin-left: 5px; font-weight: 400; }
+.bookInlineMonthToggle:focus-visible { outline: 2px solid var(--ui-accent, #6264ed); outline-offset: 3px; }
+.bookInlineMonthTableWrap .bookInlineMonthTable > tfoot > tr > td {
+  position: sticky; bottom: 0; z-index: 3; background: #f8f9fb;
+  border-top: 1px solid #dfe3ea; font-weight: 900; padding: 6px 7px !important;
+}

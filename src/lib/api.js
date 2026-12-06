@@ -1,3 +1,4 @@
+import { getPerformaGrant, clearPerformaGrant } from "./performaSession.js";
 const CONFIGURED_API_URL = String(
   import.meta.env.VITE_API_URL || "http://localhost:5077/api",
 ).replace(/\/$/, "");
@@ -61,6 +62,8 @@ const PUBLIC_API_PATHS = new Set([
   "/auth/login",
   "/auth/forgot-password",
   "/auth/reset-password",
+  "/performa-access/reset-password",
+  "/challan-access/reset-password",
 ]);
 
 const isPublicApiPath = (path) =>
@@ -125,6 +128,7 @@ export const getTenantId = () =>
   sessionStorage.getItem("rupioo_tenant_id") || getUser()?.tenantId || "";
 
 export const setSession = (data) => {
+  clearPerformaGrant(true);
   const rawUser = data?.user || null;
   const allowedPermission = persistAllowedPermission(
     rawUser,
@@ -169,6 +173,7 @@ export const replaceSessionToken = (nextToken = "") => {
 };
 
 export const clearSession = () => {
+  clearPerformaGrant(true);
   sessionStorage.removeItem("rupioo_token");
   sessionStorage.removeItem("rupioo_user");
   sessionStorage.removeItem("rupioo_tenant_id");
@@ -193,6 +198,10 @@ export async function api(path, options = {}) {
     if (tenantId) headers["X-Tenant-Id"] = tenantId;
   }
 
+  if (/^\/challans(?:[/?]|$)/i.test(path)) {
+    const grant = getPerformaGrant(authToken);
+    if (grant) headers["X-Challan-Access"] = grant;
+  }
   const res = await fetchApi(path, options, headers);
   const type = res.headers.get("content-type") || "";
   const payload = type.includes("application/json")
@@ -200,6 +209,7 @@ export async function api(path, options = {}) {
     : await res.text();
 
   if (!res.ok) {
+    if (payload?.details?.code === "CHALLAN_LOCKED") clearPerformaGrant(true);
     const error = new Error(
       payload?.message || payload || `Request failed ${res.status}`,
     );
@@ -226,6 +236,10 @@ export async function apiBlob(path, options = {}) {
     if (tenantId) headers["X-Tenant-Id"] = tenantId;
   }
 
+  if (/^\/challans(?:[/?]|$)/i.test(path)) {
+    const grant = getPerformaGrant(authToken);
+    if (grant) headers["X-Challan-Access"] = grant;
+  }
   const res = await fetchApi(
     path,
     { ...options, method: options.method || "GET" },
@@ -236,6 +250,7 @@ export async function apiBlob(path, options = {}) {
     const payload = type.includes("application/json")
       ? await res.json()
       : await res.text();
+    if (payload?.details?.code === "CHALLAN_LOCKED") clearPerformaGrant(true);
     throw new Error(
       payload?.message || payload || `Request failed ${res.status}`,
     );

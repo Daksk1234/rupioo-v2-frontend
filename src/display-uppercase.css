@@ -1,0 +1,5 @@
+/* Presentation only: do not alter input values, API payloads or stored data. */
+html body, html body :where(*) { text-transform: uppercase !important; }
+/* Credentials and case-sensitive identifiers must be readable as entered. */
+html body :is(input[type="password"],input[type="email"],input[type="url"],input[type="file"],pre,code,kbd,samp),
+html body :is(pre,code,kbd,samp) * { text-transform: none !important; }

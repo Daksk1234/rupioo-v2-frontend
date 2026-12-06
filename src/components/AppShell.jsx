@@ -32,6 +32,8 @@ import "../smart-ui.css";
 import "../accessibility.css";
 
 const MAX_DESKTOP_GROUPS = 7;
+// Overview was removed; retain the remaining DMS administration links in More.
+const MAX_DMS_DESKTOP_GROUPS = 6;
 const PERMISSION_EXEMPT_PATHS = new Set(["/profile", "/no-access", "/storage-settings", "/master/storage-connection"]);
 const SALES_WITH_PRODUCT_PATH = "/dms/list-of-sales-with-product";
 const SALES_INVOICE_PATH = "/dms/sales-invoices";
@@ -251,13 +253,14 @@ export default function AppShell({ children, appKey }) {
     }
   };
 
+  const desktopGroupLimit = user?.role === "MASTER" ? MAX_DESKTOP_GROUPS : MAX_DMS_DESKTOP_GROUPS;
   const primaryGroups = useMemo(
-    () => visibleGroups.slice(0, MAX_DESKTOP_GROUPS),
-    [visibleGroups]
+    () => visibleGroups.slice(0, desktopGroupLimit),
+    [visibleGroups, desktopGroupLimit]
   );
   const overflowGroups = useMemo(
-    () => visibleGroups.slice(MAX_DESKTOP_GROUPS),
-    [visibleGroups]
+    () => visibleGroups.slice(desktopGroupLimit),
+    [visibleGroups, desktopGroupLimit]
   );
   const overflowActive = overflowGroups.some(
     (group) => group.group === activeGroup

@@ -35,8 +35,10 @@ function TargetTable({nodes,roots,showTree,customerChildren,rowMonthToggle,admin
     const isCustomer=node.level==='CUSTOMER';
     const monthOpen=isCustomer?open:(rowMonthToggle?monthlyNodes.has(node.nodeKey):open);
     const months=node.monthly||[];
+    const assignMonth=months.find(m=>m.month>=today().slice(0,7));
+    const unassigned=isCustomer&&(node.pendingAssignment||!months.some(m=>Number(m.sales)>0||(m.productTargets||[]).some(p=>Number(p.primaryQty)>0)));
     return <React.Fragment key={key}>
-      <tr className="twNode"><td>{expand(key,node.entityName,depth,open)}</td><td>{node.hierarchyLabel||node.hierarchyRole}</td>{stats(node.summary)}<td>{rowMonthToggle&&!isCustomer&&<button type="button" className={`btn ghost twRowMonthToggle${monthOpen?' twRowMonthActive':''}`} aria-expanded={monthOpen} aria-label={`${monthOpen?'Hide':'See'} month wise target for ${node.entityName}`} onClick={()=>toggleNodeMonths(node.nodeKey)}>{monthOpen?'Hide month wise target':'See month wise target'}</button>}</td></tr>
+      <tr className="twNode"><td>{expand(key,node.entityName,depth,open)}</td><td>{node.hierarchyLabel||node.hierarchyRole}</td>{stats(node.summary)}<td>{admin&&unassigned&&assignMonth&&<button type="button" className="btn primary twEdit" onClick={()=>onEdit(node,assignMonth)}>Assign Target</button>}{rowMonthToggle&&!isCustomer&&<button type="button" className={`btn ghost twRowMonthToggle${monthOpen?' twRowMonthActive':''}`} aria-expanded={monthOpen} aria-label={`${monthOpen?'Hide':'See'} month wise target for ${node.entityName}`} onClick={()=>toggleNodeMonths(node.nodeKey)}>{monthOpen?'Hide month wise target':'See month wise target'}</button>}</td></tr>
       {monthOpen&&(months.length?months.map(month=>renderMonth(node,month,depth+1)):<tr><td colSpan={7} style={{paddingLeft:(depth+1)*15+22}}>No allocated months in this financial year.</td></tr>)}
       {open&&children.map(child=>renderNode(child,depth+1,new Set([...seen,node.nodeKey])))}
     </React.Fragment>;

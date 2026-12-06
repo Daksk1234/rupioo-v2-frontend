@@ -1,5 +1,5 @@
 export const INVOICE_CHARGE_OPTIONS = [
-  ['cd', 'CD'],
+  ['cd', 'CASH DISCOUNT'],
   ['quantityDiscount', 'QNTY DISCOUNT'],
   ['monthlyDiscount', 'MONTHLY DISCOUNT'],
   ['other', 'OTHER'],

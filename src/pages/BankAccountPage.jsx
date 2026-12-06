@@ -51,10 +51,10 @@ export default function BankAccountPage() {
   const ifscTimerRef = useRef(null);
   const ifscRequestRef = useRef(0);
 
-  const openingRowsFor = (row = {}) => {
+  const openingRowsFor = (row = {}, requiredFY=currentFinancialYear()) => {
     const map = new Map((row.openingBalances || []).map(x => [String(x.financialYear), { financialYear:String(x.financialYear), amount:Number(x.amount || 0), type:x.type === "CR" ? "CR" : "DR", source:x.source || "MANUAL" }]));
     if (row.financialYear && !map.has(String(row.financialYear))) map.set(String(row.financialYear), { financialYear:String(row.financialYear), amount:Number(row.openingBalance || 0), type:row.openingBalanceType === "CR" ? "CR" : "DR", source:"LEGACY" });
-    for (const fy of years) if (!map.has(String(fy))) map.set(String(fy), { financialYear:String(fy), amount:0, type:"DR", source:"MANUAL" });
+    if (!map.has(requiredFY)) map.set(requiredFY, {financialYear:requiredFY,amount:0,type:"DR",source:"MANUAL"});
     return [...map.values()].sort((a,b)=>a.financialYear.localeCompare(b.financialYear));
   };
 
@@ -71,8 +71,8 @@ export default function BankAccountPage() {
 
   const open = (row = null) => {
     setEdit(row);
-    const financialYear = selectedFy || years[0] || session?.companyProfile?.financialYear || "";
-    setForm(row ? { ...blank, ...row, financialYear, openingBalances: openingRowsFor(row) } : { ...blank, financialYear, openingBalances: openingRowsFor({}) });
+    const financialYear = row ? (selectedFy || currentFinancialYear()) : currentFinancialYear();
+    setForm(row ? { ...blank, ...row, financialYear, openingBalances: openingRowsFor(row,financialYear) } : { ...blank, financialYear, openingBalances: openingRowsFor({},financialYear) });
     setShow(true); setError(""); setMessage("");
   };
 
@@ -147,6 +147,7 @@ export default function BankAccountPage() {
     ifscRequestRef.current += 1;
   }, []);
 
+  const addOpening = fy => {if(!fy)return;setForm(current=>current.openingBalances.some(row=>row.financialYear===fy)?current:{...current,openingBalances:[...current.openingBalances,{financialYear:fy,amount:0,type:"DR",source:"MANUAL"}].sort((a,b)=>a.financialYear.localeCompare(b.financialYear))});};
   const changeOpening = (fy, patch) => setForm(current => ({ ...current, openingBalances:(current.openingBalances || []).map(row => row.financialYear === fy ? { ...row, ...patch, source:"MANUAL" } : row) }));
 
   const save = async () => {
@@ -157,7 +158,7 @@ export default function BankAccountPage() {
       const payload={...form,openingBalance:Number(currentOpening.amount || 0),openingBalanceType:currentOpening.type || "DR"};
       const saved = await api(edit ? `/banks/${edit._id}` : "/banks", { method: edit ? "PUT" : "POST", body: JSON.stringify(payload) });
       setMessage(edit ? "Bank account updated" : "Bank account created");
-      if (edit) { setEdit(saved); setForm({...blank,...saved,financialYear:form.financialYear,openingBalances:openingRowsFor(saved)}); await load(page); }
+      if (edit) { setEdit(saved); setForm({...blank,...saved,financialYear:form.financialYear,openingBalances:openingRowsFor(saved,form.financialYear)}); await load(page); }
       else { setShow(false); await load(1); }
     } catch (e) { setError(e.message); }
   };
@@ -222,7 +223,7 @@ export default function BankAccountPage() {
         <label>Status<select value={form.status} onChange={e=>setForm(current=>({...current,status:e.target.value}))}><option>ACTIVE</option><option>INACTIVE</option></select></label>
       </div>
 
-      <div className="sectionLabel">Financial Year Opening Balances</div>
+      <div className="sectionLabel">Financial Year Opening Balances <select aria-label="Add financial year opening balance" value="" onChange={e=>addOpening(e.target.value)}><option value="">+ Add FY</option>{years.filter(y=>!(form.openingBalances||[]).some(r=>r.financialYear===y)).map(y=><option key={y} value={y}>{y}</option>)}</select></div>
       <div className="fyOpeningGrid">
         {(form.openingBalances || []).map(row=><div className="fyOpeningCard" key={row.financialYear}><strong>{row.financialYear}</strong><input type="number" min="0" step="0.01" value={row.amount} onChange={e=>changeOpening(row.financialYear,{amount:Number(e.target.value)})}/><select value={row.type} onChange={e=>changeOpening(row.financialYear,{type:e.target.value})}><option>DR</option><option>CR</option></select><small>{row.source === "STATEMENT" ? "From statement" : "Opening balance"}</small></div>)}
       </div>

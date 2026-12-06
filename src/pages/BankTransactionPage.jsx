@@ -1,3 +1,5 @@
+import FinancialPartyPicker,{financialPartyGroup} from "../components/FinancialPartyPicker.jsx";
+import {fetchFinancialPartyOptions} from "../lib/financialPartyOptions.js";
 import {canPageAction} from "../config/permissionPageMap.js";
 import {isAdminUser} from "../lib/adminVisibility.js";
 import React, { useEffect, useMemo, useState, useCallback, useRef } from "react";
@@ -13,19 +15,19 @@ import {
   Search,
   Trash2,
   Pencil,
+  RefreshCw,
   Plus,
   Upload,
   X,
 } from "lucide-react";
 import PageHeader from "../components/PageHeader.jsx";
 import DataTable from "../components/DataTable.jsx";
-import BookMonthAccordion from "../components/BookMonthAccordion.jsx";
+import { BookMonthRow, useBookMonthRows } from "../components/BookMonthRows.jsx";
 import { api, getUser } from "../lib/api.js";
 import { mayDeletePostedVoucher } from "../lib/voucherEditPermissions.js";
 import {isBookSuperadmin,bookCorrectionSourceKey,deleteBookRow} from '../lib/superadminBookCorrection.js';
 import { useBankCashColumnEditor } from "../lib/useBankCashColumnEditor.jsx";
 import {
-  fetchTransactionParties,
   partyOptionLabel,
 } from "../lib/partyDirectory.js";
 import {
@@ -89,9 +91,11 @@ const monthBounds = (fy, monthName) => {
   return { fromDate: `${year}-${mm}-01`, toDate: `${year}-${mm}-${last}` };
 };
 // Bank statement view: credit=inflow, debit=outflow. Positive balance is Cr;
-// negative balance is Dr (overdraft). This does NOT change journal Dr/Cr.
+// negative balance is Dr (overdraft). Keep the minus sign so the visible
+// balance always reconciles as previous - debit + credit, even below zero.
+// This does NOT change journal Dr/Cr.
 const bankBalance = (v) =>
-  `${money(Math.abs(Number(v || 0)))} ${Number(v || 0) < 0 ? "Dr" : "Cr"}`;
+  `${money(Number(v || 0))} ${Number(v || 0) < 0 ? "Dr" : "Cr"}`;
 // Treat statement dates as calendar days. Never convert them through the
 // browser's time zone (which can move a date to the previous/next day).
 const dateInputValue = (value) => {
@@ -115,6 +119,7 @@ const bankPartyLabel = (b) =>
 const partyRef = (p) =>
   String(p?.partyRef || p?.globalCustomerId || p?._id || "");
 const financePartyLabel = (p) => {
+  if (p?.partyKind === "CASH_ACCOUNT") return "CASH";
   if (String(p?.partyKind || "").toUpperCase() === "USER") {
     const account = String(
       p?.accountHierarchy ||
@@ -123,7 +128,7 @@ const financePartyLabel = (p) => {
         p?.tallyAccountTypeCode ||
         "USER",
     ).trim();
-    return `${p?.name || "User"} • USER${account ? ` • ${account}` : ""}`;
+    return `${p?.name || "User"} • ${p.ledgerAccount?"LEDGER ACCOUNT":"USER"}${p.accountPath||account ? ` • ${p.accountPath||account}` : ""}${p.identifier?` • ${p.identifier}`:""}`;
   }
   return partyOptionLabel(p);
 };
@@ -145,20 +150,15 @@ export default function BankTransactionPage({ statementPage = false }) {
   const selectedFy = currentFinancialYear();
   const years = financialYearOptions(user, { count: 10 });
   const [fy, setFy] = useState(selectedFy);
-  const [openMonth, setOpenMonth] = useState("");
-  const [monthSummaries, setMonthSummaries] = useState([]);
-  const [summaryBusy, setSummaryBusy] = useState(false);
   const [detailBusy, setDetailBusy] = useState(false);
   const [submittedQ, setSubmittedQ] = useState("");
-  const detailSeq=useRef(0), summarySeq=useRef(0);
+  const detailSeq=useRef(0);
   const [banks, setBanks] = useState([]),
     [parties, setParties] = useState([]),
-    [rows, setRows] = useState([]),
-    [totals, setTotals] = useState({ debit: 0, credit: 0, possiblyTruncated: false }),
-    [meta, setMeta] = useState({ page: 1, pages: 1, total: 0 });
+    [allRows, setRows] = useState([]),
+    [totals, setTotals] = useState({ debit: 0, credit: 0, possiblyTruncated: false });
   const [bankFilter, setBankFilter] = useState(""),
     [q, setQ] = useState(""),
-    [page, setPage] = useState(1),
     [selected, setSelected] = useState([]);
   const [show, setShow] = useState(statementPage),
     [uploadBank, setUploadBank] = useState(""),
@@ -171,6 +171,8 @@ export default function BankTransactionPage({ statementPage = false }) {
   const [msg, setMsg] = useState(""),
     [error, setError] = useState("");
 
+  const rows=useMemo(()=>{const query=submittedQ.trim().toLowerCase();return query?allRows.filter(r=>[r.matchedPartyName,r.partyNameDisplay,r.partyName,r.remarks,r.mode,r.transactionId].some(v=>String(v||"").toLowerCase().includes(query))):allRows;},[allRows,submittedQ]);
+  const monthView = useBookMonthRows(rows, `${fy}:${bankFilter}`);
   const inline = useBankCashColumnEditor({channel: "bank", user, rows, financialYear: fy,
     onSaved: () => refreshBooks(), setError, setMessage: setMsg});
 
@@ -213,80 +215,37 @@ export default function BankTransactionPage({ statementPage = false }) {
       })
       .catch((e) => setError(e.message));
   const loadParties = () =>
-    Promise.all([
-      fetchTransactionParties(500),
-      api("/access/users/options"),
-      fetchAccountPaths().catch(() => new Map()),
-    ])
-      .then(([customers, users, accountPaths]) => {
-        const combined = [
-          ...(customers || [])
-            .filter((x) =>
-              String(x.systemKey || "").toUpperCase() !== "CASH" &&
-              String(x.accountingProfile?.systemAccountCode || "").toUpperCase() !== "SYS_CASH"
-            )
-            .map((x) => ({
-              ...x,
-              partyKind: "CUSTOMER",
-              partyRef: String(x.globalCustomerId || x._id || ""),
-            })),
-          ...(users || [])
-            .filter(
-              (x) =>
-                x.ledgerNodeKind !== "GROUP" &&
-                String(x.systemKey || "").toUpperCase() !== "CASH" &&
-                String(x.accountingProfile?.systemAccountCode || "").toUpperCase() !== "SYS_CASH",
-            )
-            .map((x) => ({
-              ...x,
-              partyKind: "USER",
-              partyRef: `USER:${x._id}`,
-              accountHierarchy: (accountPaths.get(`USER:${x._id}`) || [])
-                .filter(Boolean)
-                .join(" > "),
-            })),
-        ].filter((x) => partyRef(x));
-        combined.sort((a, b) =>
-          financePartyLabel(a).localeCompare(financePartyLabel(b), "en", {
-            sensitivity: "base",
-          }),
-        );
-        setParties(combined);
-      })
-      .catch(() => setParties([]));
-  const load = useCallback(async (next = 1) => {
-    if (!bankFilter || !openMonth) return;
+    fetchFinancialPartyOptions()
+      .then(list => {
+        setParties(list.filter(p=>["USER","CUSTOMER","CASH_ACCOUNT"].includes(p.type)).map(p=>({
+          ...p,partyRef:p.type==="CASH_ACCOUNT"?"CASH:COMPANY":p.id,
+          partyKind:p.type,localName:p.name,partyType:p.subtype||p.type,displayIdentifier:p.identifier,
+        })));
+      }).catch(e=>{setParties([]);setError(e.message);});
+  const load = useCallback(async () => {
+    if (!bankFilter) return;
     const seq=++detailSeq.current;
-    setDetailBusy(true);
+    setDetailBusy(true);setError("");setSelected([]);
     try {
-      setError("");
-      const { fromDate, toDate } = monthBounds(fy, openMonth);
-      const d = await api(`/banks/transactions?financialYear=${encodeURIComponent(fy)}&fromDate=${encodeURIComponent(fromDate)}&toDate=${encodeURIComponent(toDate)}&bankAccountId=${encodeURIComponent(bankFilter)}&type=ALL&q=${encodeURIComponent(submittedQ)}&page=${next}&limit=50`, { cache: "no-store" });
-      if(seq!==detailSeq.current)return;
-      setRows(d.items || []);
-      setMeta(d.meta || { page: next, pages: 1, total: 0 });
-      setPage(d.meta?.page || next);
-      setSelected([]);
-    } catch (e) {if(seq===detailSeq.current){setError(apiErrorText(e));setRows([]);}}
-    finally {if(seq===detailSeq.current)setDetailBusy(false);}
-  },[bankFilter,openMonth,fy,submittedQ]);
-  const loadSummary = useCallback(async () => {
-    if(!bankFilter)return;
-    const seq=++summarySeq.current;
-    setSummaryBusy(true);
-    try {
-      setError("");
       const {fromDate,toDate}=monthBounds(fy,"ALL");
-      // The month headers are always the true FY account totals.
-      // Type and search filters apply only to the expanded transactions.
-      const d=await api(`/banks/transactions?financialYear=${encodeURIComponent(fy)}&fromDate=${fromDate}&toDate=${toDate}&bankAccountId=${encodeURIComponent(bankFilter)}&type=ALL&q=&page=1&limit=10&groupByMonth=1`, { cache: "no-store" });
-      if(seq!==summarySeq.current)return;
-      setMonthSummaries(d.monthlySummaries||[]);
-      setTotals(d.totals||{debit:0,credit:0,possiblyTruncated:false});
-    }catch(e){if(seq===summarySeq.current){setError(apiErrorText(e));setMonthSummaries([]);}}
-    finally{if(seq===summarySeq.current)setSummaryBusy(false);}
-  },[fy,bankFilter]);
-  const refreshBooks=async()=>{await loadSummary();if(openMonth)await load(1);};
+      const d=await api(`/banks/transactions?financialYear=${encodeURIComponent(fy)}&fromDate=${fromDate}&toDate=${toDate}&bankAccountId=${encodeURIComponent(bankFilter)}&type=ALL&allRows=1`,{cache:"no-store"});
+      if(seq!==detailSeq.current)return;
+      setRows(d.items||[]);setTotals(d.totals||{debit:0,credit:0,possiblyTruncated:false});
+    }catch(e){if(seq===detailSeq.current){setError(apiErrorText(e));setRows([]);}}
+    finally{if(seq===detailSeq.current)setDetailBusy(false);}
+  },[bankFilter,fy]);
+  const refreshBooks=load;
+  const rebuildRunning=async()=>{
+    if(!bankFilter||!isAdminUser(user))return;
+    setBusy(true);setError("");setMsg("");
+    try{
+      const result=await api("/banks/transactions/rebuild-running",{method:"POST",body:JSON.stringify({financialYear:fy,bankAccountId:bankFilter})});
+      await loadBanks();
+      await refreshBooks();
+      setMsg(`${result.updated||0} running balances rebuilt for ${fy}. Closing: ${bankBalance(result.closingBalance)}. Transaction amounts unchanged.`);
+    }catch(e){setError(apiErrorText(e));}
+    finally{setBusy(false);}
+  };
   const toggleSelected = (id) =>
     setSelected((cur) =>
       cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id],
@@ -300,22 +259,19 @@ export default function BankTransactionPage({ statementPage = false }) {
   const bulkDelete = async () => {
     if(superadmin){
       const chosen=rows.filter(r=>selected.includes(String(r._listId||r._id)));
-      if(!chosen.length)return setError('Select entries from the expanded month before deleting');
-      const reason=window.prompt(`Remove ${chosen.length} BANK transactions from the active book? Original records and a correction audit are retained.
-Reason:`);
-      if(reason===null)return;
-      if(reason.trim().length<5)return setError('Enter a reason of at least five characters');
+      if(!chosen.length)return setError('Select entries before deleting');
+      if(!window.confirm(`Delete ${chosen.length} selected BANK transactions?`))return;
       setBusy(true);setError('');let completed=0;const failures=[];
       for(const row of chosen){
         try{await api('/transactions/book-corrections',{method:'POST',body:JSON.stringify({
           book:'BANK',sourceKey:bookCorrectionSourceKey(row,'bank'),financialYear:fy,
           date:String(row.date||'').slice(0,10),debit:0,credit:0,deleted:true,
-          remarks:row.remarks||'',partyName:row.matchedPartyName||'',reason:reason.trim(),
+          remarks:row.remarks||'',partyName:row.matchedPartyName||'',
         })});completed++;}
         catch(e){failures.push(`${row.transactionId}: ${e.message}`);}
       }
       setBusy(false);setSelected([]);
-      setMsg(`${completed} BANK entries removed; audit and balanced correction saved.`);
+      setMsg(`${completed} BANK entries deleted.`);
       if(failures.length)setError(failures.join(' | '));
       await refreshBooks();return;
     }
@@ -347,15 +303,11 @@ Reason:`);
     loadParties();
   }, [fy]);
   useEffect(()=>{
-    detailSeq.current++;
-    setOpenMonth("");setRows([]);setSelected([]);
-    setMeta({page:1,pages:1,total:0});
-    loadSummary();
-  },[loadSummary]);
-  useEffect(()=>{
-    detailSeq.current++;
-    if(openMonth)load(1);
+    detailSeq.current++;setRows([]);setSelected([]);setTotals({debit:0,credit:0,possiblyTruncated:false});
+    if(bankFilter)load();else setDetailBusy(false);
+    return ()=>{detailSeq.current++;};
   },[load]);
+  useEffect(()=>setSelected([]),[submittedQ]);
 
   const bankPartyOptions = useMemo(
     () =>
@@ -372,7 +324,7 @@ Reason:`);
     const m = new Map();
     for (const p of parties) m.set(partyRef(p), financePartyLabel(p));
     for (const b of bankPartyOptions) m.set(b.ref, b.label);
-    m.set("CASH:COMPANY", "Company Cash-in-Hand (Contra)");
+    m.set("CASH:COMPANY", "CASH");
     return m;
   }, [parties, bankPartyOptions]);
   const idByLabel = useMemo(() => {
@@ -380,6 +332,7 @@ Reason:`);
     for (const p of parties) m.set(financePartyLabel(p), partyRef(p));
     for (const b of bankPartyOptions) m.set(b.label, b.ref);
     m.set("Suspense Account", "SUSPENSE");
+    m.set("CASH", "CASH:COMPANY");
     m.set("Company Cash-in-Hand (Contra)", "CASH:COMPANY");
     return m;
   }, [parties, bankPartyOptions]);
@@ -398,7 +351,7 @@ Reason:`);
       setUploadBank(banks.find((x) => x.isPrimary)?._id || banks[0]._id);
   };
   const downloadTemplate = () => {
-    const csv = "Date,Party Name,Remarks,Mode,Debit,Credit\n";
+    const csv = "Date,Party Name,Remarks,Debit,Credit\n";
     const a = document.createElement("a");
     const url = URL.createObjectURL(
       new Blob(["\uFEFF", csv], { type: "text/csv;charset=utf-8" }),
@@ -453,11 +406,11 @@ Reason:`);
     }
   };
   const changeParty = (rowNo, label) => {
-    const id = idByLabel.get(label);
+    const id = idByLabel.get(label) || [...idByLabel].find(([key]) => key.toUpperCase() === String(label).trim().toUpperCase())?.[1];
     setAssignments((cur) => ({
       ...cur,
       [rowNo]: {
-        partyGlobalId: id || "SUSPENSE",
+        partyGlobalId: id || (label.trim() ? "" : "SUSPENSE"),
         partyLabel: label || "Suspense Account",
       },
     }));
@@ -513,6 +466,8 @@ Reason:`);
       partyGlobalId: assignments[r.rowNo]?.partyGlobalId || "SUSPENSE",
     }));
   const persistReview = async (showSuccess = true) => {
+    const invalid=draftRows.find(r=>assignments[r.rowNo]&&!assignments[r.rowNo].partyGlobalId);
+    if(invalid)throw new Error(`Row ${invalid.rowNo}: select a valid party from the list or choose Suspense Account explicitly.`);
     const d = await api(
       `/banks/${uploadBank}/statement-review/${preview.importId}`,
       {
@@ -657,7 +612,7 @@ Reason:`);
           "",
           "",
           "",
-          `${money(Math.abs(bankOpening))} ${bankOpening < 0 ? "Dr" : "Cr"}`,
+          Number(bankOpening).toFixed(2),
         ],
         ...all.map((x) => [
           fmtDate(x.date),
@@ -683,13 +638,11 @@ Reason:`);
   };
 
   const deleteDirectBankVoucher=async(row,kind,id)=>{
-    const reason=window.prompt(`Delete ${row.transactionId || "this voucher"} from Bank Book? The voucher and journal will be voided, not physically erased.\nEnter reason (at least 5 characters):`);
-    if(reason===null)return;
-    if(reason.trim().length<5)return setError("Enter a deletion reason of at least 5 characters");
+    if(!window.confirm(`Delete ${row.transactionId || "this voucher"} from Bank Book?`))return;
     setBusy(true);setError("");
     try{
       await api(`/transactions/vouchers/${kind}/${encodeURIComponent(id)}/void`,{
-        method:"POST",body:JSON.stringify({financialYear:fy,reason:reason.trim()}),
+        method:"POST",body:JSON.stringify({financialYear:fy}),
       });
       setMsg(`${row.transactionId || "Voucher"} voided; bank balance recalculated`);
       await refreshBooks();
@@ -699,7 +652,7 @@ Reason:`);
   const deleteSuperadminBankRow=async(row)=>{
     setBusy(true);setError('');
     try{const result=await deleteBookRow({row,channel:'bank',financialYear:fy});
-      if(!result.cancelled){setMsg('Removed from BANK book with balanced, audited correction.');await refreshBooks();}}
+      if(!result.cancelled){setMsg('Entry deleted from BANK book.');await refreshBooks();}}
     catch(e){setError(e.message);}finally{setBusy(false);}
   };
   const columns = [
@@ -745,14 +698,14 @@ Reason:`);
       key: "delete", label: "Delete", width: 72,
       render: (r) => {
         if(superadmin)return <button type="button" className="btn ghost danger transactionBulkDeleteIcon"
-          disabled={busy} title="Remove from active BANK book (audited)" aria-label={`Delete ${r.transactionId}`}
+          disabled={busy} title="Delete from BANK book" aria-label={`Delete ${r.transactionId}`}
           onClick={()=>deleteSuperadminBankRow(r)}><Trash2 size={15}/></button>;
         const match=/^(RCT|PAY):(.+)$/.exec(String(r._listId||""));
         if(!match)return <span title="Imported statements and contra require their source workflow">—</span>;
         const kind=match[1]==="RCT"?"receipts":"payments";
         if(!mayDeletePostedVoucher(user,kind,"bank"))return "—";
         return <button className="btn ghost danger transactionBulkDeleteIcon" disabled={busy}
-          aria-label={`Delete ${r.transactionId}`} title="Void direct voucher (audit retained)"
+          aria-label={`Delete ${r.transactionId}`} title="Delete direct voucher"
           onClick={()=>deleteDirectBankVoucher(r,kind,match[2])}><Trash2 size={15}/></button>;
       },
     },
@@ -829,10 +782,15 @@ Reason:`);
               title="Add Transaction" aria-label="Add Transaction">
               <Plus size={18} />
             </button>
+            {isAdminUser(user) && <button type="button" className="btn ghost bankToolbarIcon"
+              disabled={!bankFilter || busy || inline.editing} onClick={rebuildRunning}
+              title="Rebuild Running Balance for selected bank and financial year" aria-label="Rebuild Running Balance">
+              <RefreshCw size={16}/>
+            </button>}
             {!inline.editing && <button type="button" className="btn ghost bankToolbarIcon"
               disabled={inline.loading || !rows.length}
               onClick={() => inline.selectedColumns.length ? inline.begin() : inline.beginAll()}
-              title="Edit selected column(s) in the expanded month; select column headings to limit editing"
+              title="Edit selected column(s) in the selected financial year; select column headings to limit editing"
               aria-label="Edit bank transaction rows">
               <Pencil size={16} />
             </button>}
@@ -861,35 +819,16 @@ Reason:`);
           {msg && <div className="resultBanner good bankToolbarNotice" role="status">{msg}</div>}
           {error && <div className="resultBanner bad bankToolbarNotice" role="alert">{error}</div>}
           {totals.possiblyTruncated && <small className="bankToolbarNotice bankTotalsWarning" role="note">Totals may be limited to the first 5,000 matching transactions; narrow your selection for complete totals.</small>}
-          {monthSummaries.length ? <BookMonthAccordion
-            months={monthSummaries}
-            openMonth={openMonth}
-            onToggle={month => {inline.cancel();setOpenMonth(month);}}
-            loading={detailBusy}
-            balanceFormat={bankBalance}
-            renderDetail={() => <>
-              <DataTable
-                rows={rows}
-                columns={columns}
-                empty="No matching transactions in this month"
-                rowId={(r) => r._listId || r._id}
-                className="transactionCenteredTable"
-                selectable
-                selectedIds={selected}
-                onToggle={toggleSelected}
-                onToggleAll={toggleAll}
-                mobileCards
-                stickyFirstColumn
-              />
-              <div className="bookMonthPager">
-                <span>{meta.total || 0} matching transactions · Page {meta.page || page} of {Math.max(1,meta.pages||1)}</span>
-                <div>
-                  <button type="button" className="btn ghost" disabled={detailBusy || (meta.page||page)<=1} onClick={()=>load((meta.page||page)-1)}><ChevronLeft size={15}/>Previous</button>
-                  <button type="button" className="btn ghost" disabled={detailBusy || (meta.page||page)>=(meta.pages||1)} onClick={()=>load((meta.page||page)+1)}>Next<ChevronRight size={15}/></button>
-                </div>
-              </div>
-            </>}
-          /> : <div className="bookMonthEmpty">{summaryBusy?"Loading financial-year months…": bankFilter?"No monthly summary available.":"Select a bank account."}</div>}
+          {detailBusy ? <div className="bookMonthLoading" role="status">Loading complete financial year…</div> : bankFilter ? <>
+            <DataTable rows={rows} columns={columns} empty="No matching transactions in this financial year" rowId={r=>r._listId||r._id}
+              className="transactionCenteredTable oldDmsTableWrap bookInlineMonthTableWrap" tableClassName="oldDmsInvoiceListTable bookInlineMonthTable"
+              selectable selectedIds={selected} onToggle={toggleSelected} onToggleAll={toggleAll} stickyFirstColumn
+              selectAllLabel="Select all matching Bank Statement transactions across all months"
+              groups={monthView.groups} isGroupOpen={monthView.isOpen}
+              renderGroupHeader={(group, colSpan)=><BookMonthRow group={group} colSpan={colSpan} expanded={monthView.isOpen(group.key)} onToggle={()=>monthView.toggle(group.key)} money={money}/>}
+              footer={<tr><td colSpan={4}>TOTAL</td><td>{money(monthView.totals.debit)}</td><td>{money(monthView.totals.credit)}</td><td/><td/></tr>}/>
+            <div className="bookMonthPager"><span>{rows.length} matching transactions · {fy}</span></div>
+          </> : <div className="bookMonthEmpty">Select a bank account.</div>}
         </section>
       )}
 
@@ -930,8 +869,7 @@ Reason:`);
                   <div>
                     <strong>Simple Bank Statement Format</strong>
                     <span>
-                      Date · Party Name (optional) · Remarks · Mode (BANK/CASH)
-                      · Debit · Credit
+                      Date · Party Name (optional) · Remarks · Debit · Credit
                     </span>
                     <small>
                       Do not upload Running Balance. The system calculates it
@@ -983,8 +921,7 @@ Reason:`);
                     <b>Suspense Account</b> for review.
                     {" "}Cash deposits are included as bank credits and matched
                     to Company Cash-in-Hand (Contra) automatically. Enter the
-                    deposit amount in Credit and use CASH DEPOSIT in Remarks or
-                    CASH in Mode.
+                    deposit amount in Credit and use CASH DEPOSIT in Remarks.
                   </span>
                 </div>
                 <div className="formActions">
@@ -1052,16 +989,7 @@ Reason:`);
                     <option value="MATCHED">Matched Only</option>
                   </select>
                 </div>
-                <datalist id="finance-party-options">
-                  <option value="Suspense Account" />
-                  <option value="Company Cash-in-Hand (Contra)" />
-                  {parties.map((p) => (
-                    <option key={partyRef(p)} value={financePartyLabel(p)} />
-                  ))}
-                  {bankPartyOptions.map((b) => (
-                    <option key={b.ref} value={b.label} />
-                  ))}
-                </datalist>
+
                 <div className="statementReviewTableWrap">
                   <table className="statementReviewTable editableStatementTable">
                     <thead>
@@ -1146,17 +1074,9 @@ Reason:`);
                                 ) : (
                                   <CheckCircle2 size={14} />
                                 )}
-                                <input
-                                  list="finance-party-options"
-                                  value={a.partyLabel || ""}
-                                  onChange={(e) =>
-                                    changeParty(r.rowNo, e.target.value)
-                                  }
-                                  onBlur={(e) => {
-                                    if (!idByLabel.has(e.target.value))
-                                      changeParty(r.rowNo, "Suspense Account");
-                                  }}
-                                />
+                                <FinancialPartyPicker value={a.partyLabel||""} ariaLabel={`Party row ${r.rowNo}`}
+                                  options={[{value:"Suspense Account",group:"OTHER"},...parties.map(p=>({value:financePartyLabel(p),group:financialPartyGroup(p)})),...bankPartyOptions.map(b=>({value:b.label,group:"BANK ACCOUNTS"}))]}
+                                  onChange={value=>changeParty(r.rowNo,value)}/>
                               </div>
                             </td>
                             {/* <td>

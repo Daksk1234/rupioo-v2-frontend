@@ -8,6 +8,11 @@ const esc=v=>`"${String(v??"").replaceAll('"','""')}"`;
 
 export default function BulkTools({
   inline=false,
+  actions=null,
+  onAdd,
+  onTemplate,
+  onUpload,
+  uploadBusy=false,
   endpoint,
   fields=[],
   editFields,
@@ -102,13 +107,15 @@ export default function BulkTools({
     <div className={`bulkActionBar ${inline?"inlineBulkTools":""}`}>
       <div className="bulkActionLeft"><span className="selectionPill">{selectedIds.length} selected</span>{selectedIds.length>0&&<button className="btn ghost compactBtn" onClick={onClear}><X size={14}/>Clear</button>}</div>
       <div className="bulkActionRight">
-        {allowUpload&&canCreate&&<>{canDownload&&<button className="btn ghost" onClick={downloadTemplate}><Download size={15}/>{templateLabel}</button>}<button className="btn ghost" disabled={busy} onClick={()=>input.current?.click()}><Upload size={15}/>{busy?"Working...":"Bulk Upload"}</button><input ref={input} hidden type="file" accept=".xlsx,.xls,.csv" onChange={e=>upload(e.target.files?.[0])}/></>}
+        {allowUpload&&canCreate&&<>{canDownload&&<button className="btn ghost" onClick={onTemplate||downloadTemplate}><Download size={15}/>{templateLabel}</button>}<button className="btn ghost" disabled={busy||uploadBusy} onClick={()=>onUpload?onUpload():input.current?.click()}><Upload size={15}/>{busy||uploadBusy?"Working...":"Bulk Upload"}</button><input ref={input} hidden type="file" accept=".xlsx,.xls,.csv" onChange={e=>upload(e.target.files?.[0])}/></>}
+        {onAdd&&canCreate&&<button className="btn primary" onClick={onAdd}>Add</button>}
         {allowEdit&&canEdit&&<button className="btn ghost" disabled={!selectedIds.length||busy} onClick={()=>setEditOpen(true)}><PencilLine size={15}/>Bulk Edit</button>}
         {allowDelete&&canDelete&&<button className="btn dangerBtn" disabled={!selectedIds.length||busy} onClick={remove}><Trash2 size={15}/>{deleteText}</button>}
+        {typeof actions==="function"?actions({canCreate,canDownload}):actions}
       </div>
     </div>
     {error&&<div className="resultBanner bad"><AlertTriangle size={15}/>{error}</div>}
-    {summary&&<div className={`resultBanner ${hasRejected?"bad":"good"} bulkSummary`}><CheckCircle2 size={16}/><div><strong>Bulk operation completed</strong><span>{summary.received!==undefined?`${summary.received} received • `:""}{summary.valid!==undefined?`${summary.valid} valid • `:""}{summary.inserted!==undefined?`${summary.inserted} inserted • `:""}{summary.updated!==undefined?`${summary.updated} updated • `:""}{summary.unchanged!==undefined?`${summary.unchanged} unchanged • `:""}{summary.duplicates!==undefined?`${summary.duplicates} duplicates skipped • `:""}{summary.deleted!==undefined?`${summary.deleted} deleted/deactivated • `:""}{summary.protected!==undefined&&summary.protected>0?`${summary.protected} protected/skipped • `:""}{summary.invalid!==undefined?`${summary.invalid} invalid`:""}</span>{summary.errors?.length>0&&!hasRejected&&<details><summary>Validation errors ({summary.errors.length})</summary><div className="uploadErrors">{summary.errors.slice(0,100).map((x,i)=><div key={i}>Row {x.row}: {x.error}</div>)}</div></details>}{summary.protectedCustomers?.length>0&&<details><summary>Protected customers ({summary.protectedCustomers.length})</summary><div className="uploadErrors">{summary.protectedCustomers.slice(0,100).map((x,i)=><div key={i}>{x.name||x.id}{x.partyType?` (${x.partyType})`:""} — used in transactions</div>)}</div></details>}</div><button className="iconBtn" onClick={()=>setSummary(null)}><X size={14}/></button></div>}
+    {summary&&<div className={`resultBanner ${hasRejected?"bad":"good"} bulkSummary`}><CheckCircle2 size={16}/><div><strong>Bulk operation completed</strong><span>{summary.received!==undefined?`${summary.received} received • `:""}{summary.valid!==undefined?`${summary.valid} valid • `:""}{summary.inserted!==undefined?`${summary.inserted} inserted • `:""}{summary.updated!==undefined?`${summary.updated} updated • `:""}{summary.unchanged!==undefined?`${summary.unchanged} unchanged • `:""}{summary.duplicates!==undefined?`${summary.duplicates} duplicates skipped • `:""}{summary.demoted>0?`${summary.demoted} created as regular warehouses • `:""}{summary.deleted!==undefined?`${summary.deleted} deleted/deactivated • `:""}{summary.protected!==undefined&&summary.protected>0?`${summary.protected} protected/skipped • `:""}{summary.invalid!==undefined?`${summary.invalid} invalid`:""}</span>{summary.errors?.length>0&&!hasRejected&&<details><summary>Validation errors ({summary.errors.length})</summary><div className="uploadErrors">{summary.errors.slice(0,100).map((x,i)=><div key={i}>Row {x.row}: {x.error}</div>)}</div></details>}{summary.protectedCustomers?.length>0&&<details><summary>Protected customers ({summary.protectedCustomers.length})</summary><div className="uploadErrors">{summary.protectedCustomers.slice(0,100).map((x,i)=><div key={i}>{x.name||x.id}{x.partyType?` (${x.partyType})`:""} — used in transactions</div>)}</div></details>}</div><button className="iconBtn" onClick={()=>setSummary(null)}><X size={14}/></button></div>}
     {failedRows.length>0&&<section className="panel" style={{marginBottom:14}}>
       <div className="sectionHeader"><div><h3>Rejected / Not Uploaded Rows</h3><span className="tableSubText">These rows were not uploaded. Correct them and upload again.</span></div><button className="btn ghost" onClick={downloadRejected}><Download size={15}/>Download Error File ({failedRows.length})</button></div>
       <div className="tableWrap" style={{maxHeight:360}}><table><thead><tr><th>Row</th>{failedColumns.map(c=><th key={c.key}>{c.label}</th>)}<th>Error</th></tr></thead><tbody>{failedRows.map((row,i)=><tr key={`${row.row||i}-${i}`}><td>{row.row??"—"}</td>{failedColumns.map(c=><td key={c.key}>{String(row[c.key]??"")||"—"}</td>)}<td>{row.error||"Not uploaded"}</td></tr>)}</tbody></table></div>

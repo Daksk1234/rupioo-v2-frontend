@@ -3,8 +3,7 @@ import PageLoading from "../components/PageLoading.jsx";
 import { useLocation } from "react-router-dom";
 import PageHeader from "../components/PageHeader.jsx";
 const GstReportsPage = lazy(() => import("./GstReportsPage.jsx"));
-const SalesReportsPage = lazy(() => import("./SalesReportsPage.jsx"));
-const PurchaseReportsPage = lazy(() => import("./PurchaseReportsPage.jsx"));
+const CommercialSummaryReport = lazy(() => import("./CommercialSummaryReport.jsx"));
 const StockReportsPage = lazy(() => import("./StockReportsPage.jsx"));
 const FinanceReportsPage = lazy(() => import("./FinanceReportsPage.jsx"));
 
@@ -29,12 +28,7 @@ const GROUPS = [
     label: "SALES",
     reports: [
       { label: "SALES SUMMARY", salesReport: "SUMMARY" },
-      { label: "PARTY AND PRODUCT WISE", salesReport: "PARTY_PRODUCT" },
-      { label: "LOCK PARTY", salesReport: "LOCK_PARTY" },
-      { label: "DEAD PARTY", salesReport: "DEAD_PARTY" },
-      { label: "TARGET" },
-      { label: "COLLECTION ACHIEVEMENT" },
-      { label: "PROMOTIONAL ACTIVITY" },
+      { label: "PARTY WISE REPORT", salesReport: "PARTY" },
     ],
   },
   {
@@ -42,7 +36,6 @@ const GROUPS = [
     label: "PURCHASES",
     reports: [
       { label: "PURCHASE SUMMARY", purchaseReport: "SUMMARY" },
-      { label: "PARTY AND PRODUCT WISE", purchaseReport: "PARTY_PRODUCT" },
       { label: "SUPPLIER PERFORMANCE" },
       { label: "LANDED COST ANALYSIS" },
     ],
@@ -142,8 +135,9 @@ export default function ReportCenterPage() {
   useEffect(() => {
     const next = GROUPS.find((item) => item.key === requestedGroup) || GROUPS[0];
     setActiveGroup(next.key);
-    setActiveReport(next.reports[0] || null);
-  }, [requestedGroup]);
+    const reportKey = new URLSearchParams(location.search).get("report");
+    setActiveReport(next.reports.find(r => r.salesReport === reportKey || r.purchaseReport === reportKey) || next.reports[0] || null);
+  }, [requestedGroup, location.search]);
 
   useEffect(() => {
     const onMonthlyExpandableChange = (event) => {
@@ -194,9 +188,9 @@ export default function ReportCenterPage() {
               hideReportTabs
             />
           ) : activeGroup === "SALES" && activeReport?.salesReport ? (
-            <SalesReportsPage key={activeReport.salesReport} reportType={activeReport.salesReport} monthlyExpandable={monthlyExpandable} />
+            <CommercialSummaryReport key={activeReport.salesReport} kind={activeReport.salesReport === "PARTY" ? "party" : "sales"} />
           ) : activeGroup === "PURCHASES" && activeReport?.purchaseReport ? (
-            <PurchaseReportsPage key={activeReport.purchaseReport} reportType={activeReport.purchaseReport} monthlyExpandable={monthlyExpandable} />
+            <CommercialSummaryReport key={activeReport.purchaseReport} kind="purchase" />
           ) : activeGroup === "STOCK" && activeReport?.stockReport ? (
             <StockReportsPage key={activeReport.stockReport} reportType={activeReport.stockReport} />
           ) : activeGroup === "FINANCE" && activeReport?.financeReport ? (

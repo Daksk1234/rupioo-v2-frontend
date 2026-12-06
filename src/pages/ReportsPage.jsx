@@ -211,7 +211,14 @@ function OldDmsClosingStockTable({ rows, fy, rowSearch }) {
                 <td>{qty(r.stockInOrderQty)}</td>
                 <td>{money(r.stockInOrderRate)}</td>
                 <td>{money(r.stockInOrderTotal)}</td>
-                <td>{qty(r.outwardQty)}</td>
+                <td>
+                  {qty(r.outwardQty)}
+                  {Number(r.challanOutwardQty) > 0 && (
+                    <div>
+                      <small>CHALLAN: {qty(r.challanOutwardQty)}</small>
+                    </div>
+                  )}
+                </td>
                 <td>{money(r.outwardRate)}</td>
                 <td>{money(r.outwardTotal)}</td>
                 <td>{qty(r.closingQty)}</td>

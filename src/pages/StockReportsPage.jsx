@@ -53,6 +53,7 @@ const TYPE_COLUMNS = {
     ["lastSaleQty", "LAST SALE QTY", "qty"],
     ["lastSaleRate", "LAST SALE RATE", "money"],
     ["outwardQty", "OUTWARD QTY", "qty"],
+    ["challanOutwardQty", "OF WHICH CHALLAN QTY", "qty"],
     ["outwardRate", "OUTWARD RATE", "money"],
     ["outwardTotal", "OUTWARD TOTAL", "money"],
   ],
@@ -195,7 +196,7 @@ function AllInOneTable({ rows, totals }) {
           <td className="num stockOpeningCell">{qty(row.openingQty)}</td><td className="num stockOpeningCell">{money(row.openingRate)}</td><td className="num stockOpeningCell">{money(row.openingTotal)}</td>
           <td className="num stockInwardCell">{qty(row.inwardQty)}</td><td className="num stockInwardCell">{money(row.inwardRate)}</td><td className="num stockInwardCell">{money(row.inwardTotal)}</td>
           <td className="num stockPendingCell">{qty(row.pendingQty)}</td><td className="num stockPendingCell">{money(row.pendingRate)}</td><td className="num stockPendingCell">{money(row.pendingTotal)}</td>
-          <td className="num stockOutwardCell">{qty(row.outwardQty)}</td><td className="num stockOutwardCell">{money(row.outwardRate)}</td><td className="num stockOutwardCell">{money(row.outwardTotal)}</td>
+          <td className="num stockOutwardCell">{qty(row.outwardQty)}{Number(row.challanOutwardQty)>0&&<div><small>CHALLAN: {qty(row.challanOutwardQty)}</small></div>}</td><td className="num stockOutwardCell">{money(row.outwardRate)}</td><td className="num stockOutwardCell">{money(row.outwardTotal)}</td>
           <td className="num stockClosingCell">{qty(row.closingQty)}</td><td className="num stockClosingCell">{money(row.closingRate)}</td><td className="num stockClosingCell">{money(row.closingTotal)}</td>
         </tr>)}
         {rows.length ? <tr className="stockTotalRow">

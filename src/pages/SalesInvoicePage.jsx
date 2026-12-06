@@ -1,3 +1,5 @@
+import {salesPriceListDiscounts} from "../lib/salesPriceListDiscounts.js";
+import YearlyProductRewards from "../components/YearlyProductRewards.jsx";
 import {minimumBasicSalePrice,PROTECTED_PRICING_STYLE} from "../lib/protectedPriceSetup.js";
 import {productGstRateOnDate} from "../lib/productGstRate.js";
 import useInvoiceHsnRates from "../lib/useInvoiceHsnRates.js";
@@ -23,7 +25,9 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useSearchParams } from "react-router-dom";
+import { Navigate, useSearchParams } from "react-router-dom";
+import ChallanPage from "./ChallanPage.jsx";
+import { usePerformaAccess } from "../components/PerformaAccess.jsx";
 import SalesInvoiceLayout from "../components/SalesInvoiceLayout.jsx";
 import PageHeader from "../components/PageHeader.jsx";
 import StatusBadge from "../components/StatusBadge.jsx";
@@ -35,6 +39,7 @@ import { isAdminUser } from "../lib/adminVisibility.js";
 import { configuredFinancialYear, currentFinancialYear, financialYearFromDate, financialYearOptions, initialDateForFinancialYear, localToday } from "../lib/financialYear.js";
 import { monthBounds } from "../lib/periodFilters.js";
 
+const proformaDisplay = value => String(value || "").replace(/^Performa(?=\s+Invoice-|$)/i,"Proforma");
 const round2 = (n) => Number((Number(n) || 0).toFixed(2));
 const money = (n) => `₹${Number(n || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const cityKey = (v) => String(v || "").trim().toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
@@ -52,7 +57,7 @@ const safeDownloadPart = (value, fallback = "file") => {
   return (cleaned || fallback).slice(0, 90);
 };
 const invoicePdfDownloadName = (invoice = {}) =>
-  `${safeDownloadPart(invoice.customerNameSnapshot || "Customer", "Customer")}-${safeDownloadPart(invoice.invoiceNo || invoice._id || "Invoice", "Invoice")}.pdf`;
+  `${safeDownloadPart(invoice.customerNameSnapshot || "Customer", "Customer")}-${safeDownloadPart(proformaDisplay(invoice.invoiceNo || invoice._id || "Invoice"), "Invoice")}.pdf`;
 const currentFY = currentFinancialYear;
 const fyStart = (fy) => Number(String(fy || currentFY()).slice(0, 4)) || new Date().getFullYear();
 const fyLabel = (fy) => `FY ${String(fy || "").replace(/^FY\s*/i, "")}`;
@@ -171,7 +176,18 @@ function getInvoiceTaxSplit(row) {
   return { cgst:round2(total/2), sgst:round2(total/2), igst:0 };
 }
 
-export default function SalesInvoicePage({ embedded = false, batchIndex = 1, batchKey = "", registerBatchSave: registerBatchSaveProp = null, onRemoveInvoice = null } = {}) {
+export default function SalesInvoicePage(props = {}) {
+  const gate = usePerformaAccess();
+  const [params] = useSearchParams();
+  const challanRoute = String(params.get("invoiceType") || "").toUpperCase() === "CHALLAN";
+  if (!props.embedded && challanRoute) {
+    if (!gate.unlocked) return <Navigate to="/dms/sales-invoices" replace />;
+    return <ChallanPage closeChallan={gate.close} />;
+  }
+  return <SalesInvoiceContent {...props} performaUnlocked={!props.embedded && !props.orderMode} challanUnlocked={gate.unlocked && !props.embedded && !props.orderMode} />;
+}
+
+function SalesInvoiceContent({ orderMode = false, performaUnlocked = false, challanUnlocked = false, embedded = false, batchIndex = 1, batchKey = "", registerBatchSave: registerBatchSaveProp = null, onRemoveInvoice = null } = {}) {
   const admin = isAdminUser();
   const sessionUser = getUser();
   const companyGstin = String(sessionUser?.companyProfile?.gstin || "").trim().toUpperCase();
@@ -181,7 +197,7 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
   const sourceOrderId = embedded ? "" : (searchParams.get("orderId") || "");
   const deliverId = embedded ? "" : (searchParams.get("deliverId") || "");
   const createMode = embedded ? true : (searchParams.get("create") === "1" || Boolean(editId) || Boolean(sourceOrderId));
-  const routeInvoiceType = sourceOrderId
+  const routeInvoiceType = sourceOrderId || !performaUnlocked
     ? "INVOICE"
     : String(searchParams.get("invoiceType") || "INVOICE").toUpperCase() === "PERFORMA"
       ? "PERFORMA"
@@ -197,7 +213,6 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
 
   const [customers, setCustomers] = useState([]);
   const [products, setProducts] = useState([]);
-  const [warehouses, setWarehouses] = useState([]);
   const [invoices, setInvoices] = useState([]);
   const [customerId, setCustomerId] = useState("");
   const [rows, setRows] = useState([newRow()]);
@@ -207,13 +222,16 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
   const [basicTotalEdit, setBasicTotalEdit] = useState(null);
   const [adjustments, setAdjustments] = useState([]);
   const [chargeOptions, setChargeOptions] = useState(() => invoiceChargeOptions());
+  const [targetLookup,setTargetLookup]=useState({key:"",data:{},error:""});
+  const [targetRefresh,setTargetRefresh]=useState(0);
+  const [showYearlyRewards,setShowYearlyRewards]=useState(false);
   const [adjustmentMasters, setAdjustmentMasters] = useState([]);
   const [selectedAdjustmentMaster, setSelectedAdjustmentMaster] = useState({ Charges: "" });
 
   const [msg, setMsg] = useState("");
   const [loading, setLoading] = useState(false);
   const [fy, setFy] = useState(initialPageFinancialYear);
-  const [listFy, setListFy] = useState(deliverId ? requestedFinancialYear : currentFinancialYear());
+  const [listFy, setListFy] = useState(routeInvoiceType === "PERFORMA" ? "ALL" : deliverId ? requestedFinancialYear : currentFinancialYear());
   const [nextInvoiceNo, setNextInvoiceNo] = useState("");
   const [invoiceNumberSeries, setInvoiceNumberSeries] = useState(null);
   const invoiceNoManuallyEditedRef = useRef(false);
@@ -230,19 +248,32 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
   const [biltyCopy, setBiltyCopy] = useState(null);
   const [deliverySaving, setDeliverySaving] = useState(false);
   const [actionInvoice, setActionInvoice] = useState(null);
+  const [linkedInvoiceLocked,setLinkedInvoiceLocked]=useState(false);
   const [deliveryCnImage, setDeliveryCnImage] = useState(null);
   const [emailSendingId, setEmailSendingId] = useState("");
   const [orderDraft, setOrderDraft] = useState(null);
+  const [editingOrder,setEditingOrder]=useState(null);
+  const orderLocked=orderMode&&editId&&(!editingOrder||!["ORDER_PLACED","CREDIT_HOLD","VERIFIED"].includes(editingOrder.workflowStatus)||["RESERVED","PARTIAL"].includes(editingOrder.reservation?.status)||editingOrder.customerOtpRequired||editingOrder.invoice?.invoiceId||(editingOrder.invoices||[]).length>0);
+  const [invoiceQueue,setInvoiceQueue]=useState(searchParams.get("invoiceQueue")==="ORDER"?"ORDER":"FINAL");
 
   const [search, setSearch] = useState("");
   const [activeDocumentType, setActiveDocumentType] = useState(routeInvoiceType);
-  const [activeBucket, setActiveBucket] = useState("REGULAR");
+  const [activeBucket, setActiveBucket] = useState(routeInvoiceType === "PERFORMA" || searchParams.get("invoiceQueue")==="ORDER" ? "ALL" : "REGULAR");
   const [convertingId, setConvertingId] = useState("");
-  const [periodType, setPeriodType] = useState("MONTHLY");
+  const [periodType, setPeriodType] = useState(routeInvoiceType === "PERFORMA" ? "YEARLY" : "MONTHLY");
   const [selectedMonth, setSelectedMonth] = useState(fyMonthOrder[new Date().getMonth() >= 3 ? new Date().getMonth() - 3 : new Date().getMonth() + 9] || "April");
   const [selectedQuarter, setSelectedQuarter] = useState("Q1");
   const [selectedHalf, setSelectedHalf] = useState("H1");
   const [monthOpen, setMonthOpen] = useState({});
+  useEffect(() => {
+    if (!createMode && routeInvoiceType !== activeDocumentType) {
+      setActiveDocumentType(routeInvoiceType);
+      setActiveBucket(routeInvoiceType === "PERFORMA" ? "ALL" : "REGULAR");
+      setListFy(routeInvoiceType === "PERFORMA" ? "ALL" : currentFinancialYear());
+      setPeriodType(routeInvoiceType === "PERFORMA" ? "YEARLY" : "MONTHLY");
+      setMonthOpen({}); setInvoices([]);
+    }
+  }, [routeInvoiceType, createMode]);
   const [batchOpen, setBatchOpen] = useState(true);
   const [extraInvoiceKeys, setExtraInvoiceKeys] = useState([]);
   const [batchSaving, setBatchSaving] = useState(false);
@@ -292,7 +323,7 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
       tax,
       lineTotal: round2(taxable + tax),
       billingError,
-      qtyError: row.productId && (qty <= 0 || qty > available) ? "Qty not available" : "",
+      qtyError: row.productId && (qty <= 0 || (!orderMode && qty > available)) ? "Qty not available" : "",
     };
   };
 
@@ -300,6 +331,8 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
 
   const resetCreate = ({ resetToTodayFinancialYear = false, invoiceType = activeDocumentType } = {}) => {
     setCustomerId("");
+    setTargetLookup({key:"",data:{},error:""});
+    setTargetRefresh(x=>x+1);
     setChargeOptions(invoiceChargeOptions());
     setRows([newRow()]);
     setAdjustments([]);
@@ -316,7 +349,7 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
       const todayFy = financialYearFromDate(today) || currentFinancialYear();
       if (todayFy !== fy) setFy(todayFy);
     }
-    const nextInvoiceType = sourceOrderId ? "INVOICE" : (invoiceType === "PERFORMA" ? "PERFORMA" : "INVOICE");
+    const nextInvoiceType = sourceOrderId || !performaUnlocked ? "INVOICE" : (invoiceType === "PERFORMA" ? "PERFORMA" : "INVOICE");
     setHeader({
       invoiceType: nextInvoiceType,
       invoiceNo: "",
@@ -333,7 +366,7 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
   };
 
   const hydrateEdit = (invoice, productList) => {
-    setChargeOptions(invoiceChargeOptions(invoice.chargeOptions));
+    setChargeOptions(invoiceChargeOptions(invoice.appliedVariableDiscounts?.some(d=>["INVOICE","PRODUCT"].includes(d.scope)) ? invoice.chargeOptions : {...invoice.chargeOptions,cd:false,quantityDiscount:false,monthlyDiscount:false}));
     setCustomerId(invoice.customerGlobalId || "");
     setSelectedTransporterId(invoice.transportAssignment?.transporterId || "");
     const invoiceType = String(invoice.invoiceType || "INVOICE").toUpperCase() === "PERFORMA" ? "PERFORMA" : "INVOICE";
@@ -390,12 +423,16 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
     setAdjustments([]);
     setBasicTotalEdit(null);
     setCustomerId(draft.customerGlobalId || "");
+    if(draft.chargeOptions)setChargeOptions(invoiceChargeOptions(draft.chargeOptions));
+    if(draft.adjustments)setAdjustments(restoreInvoiceAdjustments(draft, 0).filter(row=>row.type==="Charges"));
+    if(draft.transportAssignment?.transporterId)setSelectedTransporterId(draft.transportAssignment.transporterId);
     setHeader((old) => ({
       ...old,
       orderNo: draft.orderNo || "",
       warehouseId: draft.warehouseId || "",
       noOfPackages: Number(draft.packageCount || 0),
-      remarks: old.remarks || `Generated from sales order ${draft.orderNo || ""}`,
+      arn: draft.arn || old.arn,
+      remarks: draft.remarks || old.remarks || `Generated from sales order ${draft.orderNo || ""}`,
     }));
     const hydrated = (draft.items || []).map((item) => {
       const p = productList.find((product) => String(product._id) === String(item.productId));
@@ -423,45 +460,46 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
     setRows(hydrated.length ? hydrated : [newRow()]);
   };
 
+  const loadGeneration = useRef(0);
   const load = async () => {
+    const generation = ++loadGeneration.current;
     setLoading(true);
     try {
       const invoiceYears = !createMode
         ? (listFy === "ALL" ? buildFinancialYears(10) : [listFy])
         : [fy];
-      const invoicePromise = Promise.all(
+      const invoicePromise = orderMode ? Promise.resolve([]) : Promise.all(
         invoiceYears.map((year) =>
-          fetchAllPaged(`/transactions/sales-invoices?financialYear=${encodeURIComponent(year)}&invoiceType=${encodeURIComponent(!createMode ? activeDocumentType : (header.invoiceType || routeInvoiceType))}${!createMode && !deliverId && listFy !== "ALL" && periodType === "MONTHLY" ? `&fromDate=${monthBounds(listFy, selectedMonth).startDate}&toDate=${monthBounds(listFy, selectedMonth).endDate}` : ""}`, 100)
+          fetchAllPaged(`/transactions/sales-invoices?financialYear=${encodeURIComponent(year)}&invoiceType=${encodeURIComponent(!createMode ? activeDocumentType : (header.invoiceType || routeInvoiceType))}&invoiceQueue=${invoiceQueue}${!createMode && !deliverId && listFy !== "ALL" && periodType === "MONTHLY" ? `&fromDate=${monthBounds(listFy, selectedMonth).startDate}&toDate=${monthBounds(listFy, selectedMonth).endDate}` : ""}`, 100)
             .catch(() => []),
         ),
       ).then((groups) => groups.flat());
-      const [customerList, productList, invoiceList, warehouseResult] = await Promise.all([
+      const [customerList, productList, invoiceList] = await Promise.all([
         fetchTransactionParties(200),
         fetchAllPaged(
           `/catalog/old-dms-price-list/products?financialYear=${encodeURIComponent(fy)}`,
           200,
         ),
         invoicePromise,
-        api("/modules/dms/warehouses?status=ACTIVE&limit=200").catch(() => ({ items: [] })),
       ]);
-      const warehouseList = Array.isArray(warehouseResult) ? warehouseResult : (warehouseResult?.items || []);
+      if (generation !== loadGeneration.current) return;
       setCustomers(customerList);
       setProducts(productList);
       setInvoices(invoiceList);
-      setWarehouses(warehouseList);
-      if (!editId && createMode && warehouseList.length === 1) {
-        setHeader((h) => ({ ...h, warehouseId: h.warehouseId || String(warehouseList[0]._id) }));
-      }
 
       if (sourceOrderId && !editId) {
         const draft = await api(`/sales-app/order-flow/orders/${encodeURIComponent(sourceOrderId)}/invoice-draft?financialYear=${encodeURIComponent(fy)}`);
+        if (generation !== loadGeneration.current) return;
         hydrateOrderDraft(draft, productList);
       } else if (!editId) {
         setOrderDraft(null);
       }
 
       if (editId) {
-        const invoice = await api(`/transactions/sales-invoices/${editId}?financialYear=${encodeURIComponent(fy)}&invoiceType=${encodeURIComponent(routeInvoiceType)}`);
+        const invoice = orderMode ? (await api(`/sales-app/order-flow/orders/${editId}?financialYear=${encodeURIComponent(fy)}`)).order : await api(`/transactions/sales-invoices/${editId}?financialYear=${encodeURIComponent(fy)}&invoiceType=${encodeURIComponent(routeInvoiceType)}`);
+        if(orderMode){setEditingOrder(invoice);invoice.invoiceNo=invoice.orderNo;invoice.items=(invoice.items||[]).map(i=>({...i,basicRate:i.basicRate??i.rate,rate:i.saleRate??Number(i.rate||0)*(1+Number(i.gstRateSnapshot||0)/100)}));}
+        if (generation !== loadGeneration.current) return;
+        setLinkedInvoiceLocked(!orderMode && Boolean(invoice.sourceOrderId || invoice.billingMode==="ORDER"));
         hydrateEdit(invoice, productList);
         setNextInvoiceNo(invoice.invoiceNo || "");
         invoiceNoManuallyEditedRef.current = false;
@@ -472,16 +510,17 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
       // and the effect requested a number; an older FY request could finish late
       // and overwrite the correct number after the user changed the invoice date.
     } catch (e) {
-      setMsg(e.message);
+      if (generation === loadGeneration.current) setMsg(e.message);
     } finally {
-      setLoading(false);
+      if (generation === loadGeneration.current) setLoading(false);
     }
   };
 
   useEffect(() => {
     load();
+    return () => { loadGeneration.current += 1; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fy, listFy, editId, createMode, sourceOrderId, periodType, selectedMonth, activeDocumentType, routeInvoiceType]);
+  }, [fy, listFy, editId, createMode, sourceOrderId, periodType, selectedMonth, activeDocumentType, routeInvoiceType, invoiceQueue, orderMode]);
 
   useEffect(() => {
     let active = true;
@@ -492,13 +531,13 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
     const invoiceNumberFy = financialYearFromDate(header.date) || fy;
     // Never show the previous party/FY series while the new series is loading.
     setInvoiceNumberSeries(null);
-    api(`/transactions/sales-invoices/next-number?financialYear=${encodeURIComponent(invoiceNumberFy)}${invoiceTypeQuery}${customerQuery}`)
+    api(orderMode ? `/sales-app/orders/next-number?financialYear=${encodeURIComponent(invoiceNumberFy)}` : `/transactions/sales-invoices/next-number?financialYear=${encodeURIComponent(invoiceNumberFy)}${invoiceTypeQuery}${customerQuery}`)
       .then((result) => {
         if (!active) return;
         // Never let a stale/misrouted response from another FY overwrite the
         // number for the date currently selected in the form.
         if (result?.financialYear && String(result.financialYear) !== String(invoiceNumberFy)) return;
-        const autoInvoiceNo = String(result?.serialText ?? result?.serial ?? result?.invoiceNo ?? "").trim();
+        const autoInvoiceNo = String(orderMode ? result?.orderNo : (result?.serialText ?? result?.serial ?? result?.invoiceNo ?? "")).trim();
         setInvoiceNumberSeries({
           prefix: String(result?.prefix || "").trim(),
           suffix: String(result?.suffix || "").trim(),
@@ -524,7 +563,7 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
         setSeriesMsg(error.message || "Could not generate invoice number");
       });
     return () => { active = false; };
-  }, [customerId, fy, header.date, header.invoiceType, createMode, editId]);
+  }, [customerId, fy, header.date, header.invoiceType, createMode, editId, orderMode]);
 
   // The editable input remains numeric, but its fixed prefix/C/suffix and
   // complete printed invoice number are visible before the user posts it.
@@ -590,7 +629,7 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
   };
   const changeInvoiceType = (value) => {
     if (editId || sourceOrderId) return;
-    const invoiceType = value === "PERFORMA" ? "PERFORMA" : "INVOICE";
+    const invoiceType = performaUnlocked && value === "PERFORMA" ? "PERFORMA" : "INVOICE";
     setActiveDocumentType(invoiceType);
     invoiceNoManuallyEditedRef.current = false;
     setNextInvoiceNo("");
@@ -782,19 +821,30 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [customerId, customer?.gradeDiscountPct, createMode, editId, sourceOrderId]);
 
+  const achievementKey=chargeOptions.monthlyDiscount&&customerId&&header.date?new URLSearchParams({customerGlobalId:customerId,financialYear:financialYearFromDate(header.date)||fy,date:header.date,excludeInvoiceId:editId||"",refresh:String(targetRefresh)}).toString():"";
+  useEffect(()=>{
+    setTargetLookup({key:"",data:{},error:""});
+    if(!achievementKey)return;
+    let active=true;
+    api(`/discount-payments/product-achievement?${achievementKey}`,{cache:"no-store"}).then(result=>{if(active)setTargetLookup({key:achievementKey,data:result.achievements||{},error:""});}).catch(e=>{if(active)setTargetLookup({key:achievementKey,data:{},error:e.message});});
+    return ()=>{active=false;};
+  },[achievementKey]);
+  const targetReady=!achievementKey||(targetLookup.key===achievementKey&&!targetLookup.error);
+  const discounts=useMemo(()=>salesPriceListDiscounts(rows,products,chargeOptions,targetReady&&achievementKey?targetLookup.data:{}),[rows,products,chargeOptions,targetReady,achievementKey,targetLookup]);
+  const discountRows=useMemo(()=>rows.map((r,i)=>({...r,priceListDiscountShare:discounts.lines[i]?.discount||0})),[rows,discounts]);
   const adjustmentCalc = useMemo(() => {
     const base = round2(rows.reduce((sum, row) => sum + Number(row.taxable || 0), 0));
-    return computeInvoiceAdjustments(base, adjustments.filter(row => row.type === "Charges"));
-  }, [rows, adjustments]);
+    return {...computeInvoiceAdjustments(Math.max(0,round2(base-discounts.total)), adjustments.filter(row => row.type === "Charges")),base};
+  }, [rows, adjustments, discounts.total]);
 
   const taxSummary = useMemo(
     () => buildInvoiceTaxSummary(
-      rows,
-      0,
+      discountRows,
+      discounts.total,
       adjustmentCalc.chargesTotal,
       header.gstType,
     ),
-    [rows, adjustmentCalc.chargesTotal, header.gstType],
+    [discountRows, discounts.total, adjustmentCalc.chargesTotal, header.gstType],
   );
 
   const totals = useMemo(() => ({
@@ -812,7 +862,7 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
     return rows.map((row, index) => {
       if (!row.productId || Number(row.qty || 0) <= 0) return null;
       const purchaseRate = Number(row.landedCost || 0);
-      const beforeBillRate = Number(row.qty || 0) ? Number(row.taxable || 0) / Number(row.qty || 1) : 0;
+      const beforeBillRate = Number(row.qty || 0) ? (Number(row.taxable || 0)-Number(discounts.lines[index]?.discount||0)) / Number(row.qty || 1) : 0;
       const billingRate = round2(beforeBillRate);
       const product=products.find(item=>String(item._id)===String(row.productId));
       if(product?.priceListSettings?.pricingStyle===PROTECTED_PRICING_STYLE){
@@ -826,7 +876,7 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
       }
       return null;
     }).filter(Boolean);
-  }, [rows, products]);
+  }, [rows, products, discounts]);
   const billingErrorMap = useMemo(() => new Map(billingErrors.map((x) => [x.index, x.message])), [billingErrors]);
 
   const credit = useMemo(() => {
@@ -849,25 +899,28 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
 
   const saveInvoice = async ({ stayOnCreate = embedded } = {}) => {
     setMsg("");
+    if(editId&&linkedInvoiceLocked){setMsg("Use the order workflow to modify an order-linked invoice.");return false;}
+    if(orderLocked){setMsg("Order can only be edited before warehouse release.");return false;}
     const documentType = String(header.invoiceType || "INVOICE").toUpperCase() === "PERFORMA" ? "PERFORMA" : "INVOICE";
     const isPerformaDocument = documentType === "PERFORMA";
-    if (!String(header.invoiceNo || "").trim()) { setMsg(`${isPerformaDocument ? "Performa" : "Invoice"} Number is required`); return false; }
-    if (!editId && !/^\d+$/.test(String(header.invoiceNo || "").trim())) { setMsg(`${isPerformaDocument ? "Performa" : "Invoice"} Number must contain numbers only`); return false; }
+    if (!String(header.invoiceNo || "").trim()) { setMsg(`${isPerformaDocument ? "Proforma" : "Invoice"} Number is required`); return false; }
+    if (!orderMode && !editId && !/^\d+$/.test(String(header.invoiceNo || "").trim())) { setMsg(`${isPerformaDocument ? "Proforma" : "Invoice"} Number must contain numbers only`); return false; }
     if (!customerId) { setMsg("Select a buyer / party"); return false; }
-    if (!editId && !activeInvoiceSeries) {
+    if(!targetReady){setMsg(targetLookup.error||"Wait for the monthly target achievement to load before saving.");return false;}
+    if(discounts.invalid){setMsg("Combined discounts exceed a product basic total.");return false;}
+    if (!orderMode && !editId && !activeInvoiceSeries) {
       setMsg(isPerformaDocument
-        ? "Let the fixed Performa Invoice series load before saving."
+        ? "Let the fixed Proforma Invoice series load before saving."
         : "Select the buyer and let the correct registered/C invoice series load before posting.");
       return false;
     }
-    if (!sourceOrderId && !header.warehouseId) { setMsg("Warehouse is mandatory"); return false; }
     if (rows.some((r) => !r.productId || Number(r.qty || 0) <= 0)) { setMsg("Complete every product row"); return false; }
-    if (rows.some((r) => r.qtyError)) { setMsg("One or more product rows have insufficient stock"); return false; }
+    if (!orderMode && rows.some((r) => r.qtyError)) { setMsg("One or more product rows have insufficient stock"); return false; }
     if (billingErrors.length) { setMsg(`${billingErrors[0].message}. Invoice cannot be posted below purchase price.`); return false; }
-    if (!isPerformaDocument && totals.grand > 49999 && !String(header.arn || "").trim()) { setMsg("ARN / reference is required above ₹49,999"); return false; }
+    if (!orderMode && !isPerformaDocument && totals.grand > 49999 && !String(header.arn || "").trim()) { setMsg("ARN / reference is required above ₹49,999"); return false; }
     if (!isCashCustomer && transporterOptions.length > 1 && !selectedTransporterId) { setMsg("Select a transporter for this customer"); return false; }
     if (!isCashCustomer && transportRequiredForCustomer && !transporterLoading && transporterOptions.length === 0) { setMsg(`No transporter serves ${customerDeliveryAddress?.pincode || customerDeliveryCity || "this customer"}. Update the Transporter service area first.`); return false; }
-    if (!isPerformaDocument && String(header.eInvoice?.status || "").toUpperCase() === "GENERATED") {
+    if (!orderMode && !isPerformaDocument && String(header.eInvoice?.status || "").toUpperCase() === "GENERATED") {
       if (!String(header.eInvoice?.irn || "").trim()) { setMsg("GST e-Invoice IRN is required when status is GENERATED"); return false; }
       if (!String(header.eInvoice?.ackNo || "").trim()) { setMsg("GST e-Invoice Ack No. is required when status is GENERATED"); return false; }
       if (!String(header.eInvoice?.ackDate || "").trim()) { setMsg("GST e-Invoice Ack Date is required when status is GENERATED"); return false; }
@@ -877,7 +930,7 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
       const postingFy = financialYearFromDate(header.date) || fy;
       const payload = {
         ...header,
-        warehouseId: sourceOrderId ? (orderDraft?.warehouseId || orderDraft?.mainWarehouseId || "") : header.warehouseId,
+        warehouseId: sourceOrderId ? (orderDraft?.warehouseId || orderDraft?.mainWarehouseId || "") : "",
         invoiceType: documentType,
         invoiceNo: String(header.invoiceNo || "").trim(),
         manualInvoiceNo: !editId && invoiceNoManuallyEditedRef.current,
@@ -906,6 +959,10 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
           gstRate: Number(r.gstRate),
         })),
       };
+      if(orderMode){
+        const order=await api(`/sales-app/orders${editId?`/${editId}`:""}?financialYear=${encodeURIComponent(editId?fy:postingFy)}`,{method:editId?"PUT":"POST",body:JSON.stringify({...payload,invoiceForm:true,orderChannel:"DMS_WEB",orderNo:header.invoiceNo,manualOrderNo:Boolean(editId)||invoiceNoManuallyEditedRef.current})});
+        setSearchParams({financialYear:postingFy});return true;
+      }
       const inv = await api(
         editId
           ? `/transactions/sales-invoices/${editId}?financialYear=${encodeURIComponent(fy)}&invoiceType=${encodeURIComponent(documentType)}`
@@ -916,10 +973,10 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
         },
       );
       setActiveDocumentType(documentType);
-      setMsg(`${isPerformaDocument ? "Performa Invoice" : "Sales Invoice"} ${inv.invoiceNo} ${editId ? "updated" : (isPerformaDocument ? "created" : "posted")}`);
+      setMsg(`${isPerformaDocument ? "Proforma Invoice" : "Sales Invoice"} ${proformaDisplay(inv.invoiceNo)} ${editId ? "updated" : (isPerformaDocument ? "created" : "posted")}`);
       resetCreate({ resetToTodayFinancialYear: Boolean(stayOnCreate), invoiceType: documentType });
       await load();
-      if (!stayOnCreate) setSearchParams({ financialYear: postingFy, invoiceType: documentType });
+      if (!stayOnCreate) { if(sourceOrderId){setInvoiceQueue("ORDER");setActiveBucket("ALL");} setSearchParams({ financialYear: postingFy, invoiceType: documentType, ...(sourceOrderId?{invoiceQueue:"ORDER"}:{}) }); }
       return true;
     } catch (e) {
       setMsg(e.message);
@@ -960,18 +1017,19 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
   };
 
   const deleteInvoice = async () => {
-    if (!editId) return;
+    if (!editId || linkedInvoiceLocked) return;
     const documentType = String(header.invoiceType || "INVOICE").toUpperCase() === "PERFORMA" ? "PERFORMA" : "INVOICE";
     const isPerformaDocument = documentType === "PERFORMA";
+    if(orderMode){if(!window.confirm(`Permanently delete order ${header.invoiceNo}?`))return;setLoading(true);try{await api(`/sales-app/order-flow/orders/${editId}?financialYear=${encodeURIComponent(fy)}`,{method:"DELETE"});setSearchParams({financialYear:fy});}catch(e){setMsg(e.message);}finally{setLoading(false);}return;}
     const warning = isPerformaDocument
-      ? `Permanently delete Performa Invoice ${header.invoiceNo}? This removes the Performa document from the database and cannot be undone.`
+      ? `Permanently delete Proforma Invoice ${proformaDisplay(header.invoiceNo)}? This removes the Proforma document from the database and cannot be undone.`
       : `Permanently delete Sales Invoice ${header.invoiceNo}? The invoice document will be removed from the database. Stock will be restored and accounting will be reversed. This cannot be undone.`;
     if (!window.confirm(warning)) return;
     setLoading(true);
     setMsg("");
     try {
       await api(`/transactions/sales-invoices/${editId}?financialYear=${encodeURIComponent(fy)}&invoiceType=${encodeURIComponent(documentType)}`, { method: "DELETE" });
-      setMsg(`${isPerformaDocument ? "Performa Invoice" : "Sales Invoice"} ${header.invoiceNo} permanently deleted`);
+      setMsg(`${isPerformaDocument ? "Proforma Invoice" : "Sales Invoice"} ${proformaDisplay(header.invoiceNo)} permanently deleted`);
       setActiveDocumentType(documentType);
       setSearchParams({ financialYear: fy, invoiceType: documentType });
       resetCreate({ invoiceType: documentType });
@@ -984,11 +1042,21 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
   };
 
   const switchListDocumentType = (value) => {
-    const documentType = value === "PERFORMA" ? "PERFORMA" : "INVOICE";
+    setInvoiceQueue(value === "ORDER" ? "ORDER" : "FINAL");
+    setActiveBucket(value === "ORDER" || value === "PERFORMA" ? "ALL" : "REGULAR");
+    const documentType = performaUnlocked && value === "PERFORMA" ? "PERFORMA" : "INVOICE";
     setActiveDocumentType(documentType);
     setActionInvoice(null);
+    if (documentType !== activeDocumentType) {
+      setActiveBucket(documentType === "PERFORMA" || value === "ORDER" ? "ALL" : "REGULAR");
+      setListFy(documentType === "PERFORMA" ? "ALL" : currentFinancialYear());
+      setPeriodType(documentType === "PERFORMA" ? "YEARLY" : "MONTHLY");
+      setMonthOpen({});
+      setInvoices([]);
+    }
     const nextParams = new URLSearchParams(searchParams);
     nextParams.set("invoiceType", documentType);
+    nextParams.set("invoiceQueue",value==="ORDER"?"ORDER":"FINAL");
     setSearchParams(nextParams);
   };
 
@@ -1005,23 +1073,24 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
     setActionInvoice(null);
     setActiveDocumentType(documentType);
     setFy(nextFy);
-    setSearchParams({ edit: row._id, financialYear: nextFy, invoiceType: documentType });
+    setSearchParams({ edit: row._id, financialYear: nextFy, invoiceType: documentType,invoiceQueue });
   };
   const openInvoiceActions = (row) => {
     setActionInvoice(row);
     setMsg("");
   };
   const backToList = () => {
+    if(orderMode){setSearchParams({financialYear:fy});return;}
     const documentType = String(header.invoiceType || activeDocumentType || "INVOICE").toUpperCase() === "PERFORMA" ? "PERFORMA" : "INVOICE";
     setActiveDocumentType(documentType);
-    setSearchParams({ financialYear: fy, invoiceType: documentType });
+    setSearchParams({ financialYear: fy, invoiceType: documentType,invoiceQueue });
     resetCreate({ invoiceType: documentType });
   };
 
   const convertPerformaToInvoice = async (row) => {
     if (!row?._id || String(row.status || row.workflowStatus || "").toUpperCase() === "CONVERTED") return;
     const today = localToday();
-    if (!window.confirm(`Convert ${row.invoiceNo} to an actual Sales Invoice dated ${today}? The normal invoice number will be allocated now and stock/accounting will be posted.`)) return;
+    if (!window.confirm(`Convert ${proformaDisplay(row.invoiceNo)} to an actual Sales Invoice dated ${today}? The normal invoice number will be allocated now and stock/accounting will be posted.`)) return;
     setConvertingId(row._id);
     setMsg("");
     try {
@@ -1032,10 +1101,10 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
           invoiceDate: today,
         }),
       });
-      setMsg(`${row.invoiceNo} converted to Sales Invoice ${invoice.invoiceNo}.`);
+      setMsg(`${proformaDisplay(row.invoiceNo)} converted to Sales Invoice ${invoice.invoiceNo}.`);
       await load();
     } catch (error) {
-      setMsg(error.message || "Could not convert Performa to Invoice");
+      setMsg(error.message || "Could not convert Proforma to Invoice");
     } finally {
       setConvertingId("");
     }
@@ -1045,7 +1114,8 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
     const q = search.trim().toLowerCase();
     const startYear = listFy === "ALL" ? null : fyStart(listFy);
     return invoices.filter((r) => {
-      if (classifyRegistration(r, customerMap.get(String(r.customerGlobalId || ""))) !== activeBucket) return false;
+      if ((String(r.invoiceType || "INVOICE").toUpperCase() === "PERFORMA" ? "PERFORMA" : "INVOICE") !== activeDocumentType) return false;
+      if (activeBucket !== "ALL" && classifyRegistration(r, customerMap.get(String(r.customerGlobalId || ""))) !== activeBucket) return false;
       const d = new Date(r.date || r.createdAt || 0);
       if (Number.isNaN(d.getTime())) return false;
       const m = d.getMonth();
@@ -1064,11 +1134,11 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
       }
 
       if (!q) return true;
-      return [r.invoiceNo, r.partyNameDisplay || r.customerNameSnapshot, r.userNameDisplay || r.createdByNameSnapshot, r.status, r.remarks, r.orderNo]
+      return [r.invoiceNo, proformaDisplay(r.invoiceNo), r.partyNameDisplay || r.customerNameSnapshot, r.userNameDisplay || r.createdByNameSnapshot, r.status, r.remarks, r.orderNo]
         .map((x) => String(x || "").toLowerCase())
         .some((x) => x.includes(q));
     });
-  }, [invoices, customerMap, activeBucket, periodType, selectedMonth, selectedQuarter, selectedHalf, search, listFy]);
+  }, [invoices, customerMap, activeDocumentType, activeBucket, periodType, selectedMonth, selectedQuarter, selectedHalf, search, listFy]);
 
   const groupedRows = useMemo(() => {
     const map = new Map();
@@ -1096,11 +1166,11 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
     if (groupedRows.length) {
       setMonthOpen((prev) => {
         const next = { ...prev };
-        groupedRows.forEach((g) => { if (next[g.key] === undefined) next[g.key] = periodType === "MONTHLY"; });
+        groupedRows.forEach((g) => { if (next[g.key] === undefined) next[g.key] = activeDocumentType === "PERFORMA" || periodType === "MONTHLY"; });
         return next;
       });
     }
-  }, [groupedRows, periodType]);
+  }, [groupedRows, periodType, activeDocumentType]);
 
   const listTotals = useMemo(() => periodFiltered.reduce((a, r) => {
     const t = getInvoiceTaxSplit(r);
@@ -1225,12 +1295,12 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
   const openInvoicePdf = async (invoice, download = false) => {
     if (!invoice?._id) return;
     const documentType = String(invoice.invoiceType || "INVOICE").toUpperCase() === "PERFORMA" ? "PERFORMA" : "INVOICE";
-    const documentLabel = documentType === "PERFORMA" ? "Performa Invoice" : "Invoice";
+    const documentLabel = documentType === "PERFORMA" ? "Proforma Invoice" : "Invoice";
     const viewer = download ? null : window.open("", "_blank");
     try {
       setMsg("");
       if (viewer) {
-        viewer.document.title = `${documentLabel} ${invoice.invoiceNo || ""}`;
+        viewer.document.title = `${documentLabel} ${proformaDisplay(invoice.invoiceNo)}`;
         viewer.document.body.innerHTML = `<div style='font-family:Arial;padding:24px'>Generating ${documentLabel.toLowerCase()}…</div>`;
       }
       const pdfFy = invoice.financialYear || fy;
@@ -1262,14 +1332,14 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
   const downloadCsv = () => {
     const head = ["Invoice", "Date", "Party", "User", "Taxable", "GST", "Grand Total", "Status"];
     const lines = periodFiltered.map((r) => [
-      r.invoiceNo || "",
+      proformaDisplay(r.invoiceNo),
       ymd(r.date || r.createdAt),
       r.partyNameDisplay || r.customerNameSnapshot || "",
       r.userNameDisplay || r.createdByNameSnapshot || "",
       getInvoiceTaxable(r).toFixed(2),
       getInvoiceTax(r).toFixed(2),
       Number(r.grandTotal || 0).toFixed(2),
-      r.status || "",
+      proformaDisplay(r.status),
     ]);
     const csv = [head, ...lines].map((row) => row.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(",")).join("\n");
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
@@ -1284,22 +1354,25 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
   if (!createMode) {
     return (
       <>
-        <PageHeader onAdd={openCreate} addLabel={activeDocumentType === "PERFORMA" ? "CREATE PERFORMA INVOICE" : "CREATE SALES INVOICE"} actions />
+        <PageHeader onAdd={invoiceQueue === "ORDER" && activeDocumentType === "INVOICE" ? undefined : openCreate} addLabel={activeDocumentType === "PERFORMA" ? "CREATE PROFORMA INVOICE" : "CREATE SALES INVOICE"} actions />
         {msg && <div className={`resultBanner ${msg.includes("posted") || msg.includes("updated") || msg.includes("deleted") || msg.includes("created") || msg.includes("converted") ? "good" : "bad"}`}>{msg}</div>}
 
         <section className="panel oldDmsSalesList">
           <div className="oldDmsTabs" style={{ marginBottom: 10 }}>
             <button
-              className={activeDocumentType === "INVOICE" ? "active" : ""}
+              className={activeDocumentType === "INVOICE" && invoiceQueue === "FINAL" ? "active" : ""}
               onClick={() => switchListDocumentType("INVOICE")}
             >Invoice</button>
-            <button
+            <button className={activeDocumentType === "INVOICE" && invoiceQueue === "ORDER" ? "active" : ""} onClick={()=>switchListDocumentType("ORDER")}>Order Invoice</button>
+            {performaUnlocked && <><button
               className={activeDocumentType === "PERFORMA" ? "active" : ""}
               onClick={() => switchListDocumentType("PERFORMA")}
-            >Performa</button>
+            >Proforma</button></>}
+            {challanUnlocked && <button type="button" onClick={() => setSearchParams({ invoiceType: "CHALLAN" })}>CHALLAN</button>}
           </div>
           <div className="oldDmsToolbar">
             <div className="oldDmsTabs">
+              {(showPerformaConvert || invoiceQueue==="ORDER") && <button className={activeBucket === "ALL" ? "active" : ""} onClick={() => setActiveBucket("ALL")}>All Parties</button>}
               <button className={activeBucket === "REGULAR" ? "active" : ""} onClick={() => setActiveBucket("REGULAR")}>Registered</button>
               <button className={activeBucket === "UNREGISTER" ? "active" : ""} onClick={() => setActiveBucket("UNREGISTER")}>Unregistered</button>
             </div>
@@ -1321,19 +1394,19 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
             <table className="oldDmsInvoiceListTable">
               <thead><tr><th>#</th><th>Status</th><th>{showPerformaConvert ? "Performa No." : "Invoice No."}</th><th>Date</th><th>Party Name / Actions</th><th>Party Limit</th><th>User Name</th><th>Basic Total</th><th>IGST</th><th>CGST</th><th>SGST</th><th>Round Off</th><th>Grand Total</th><th>CN Status</th><th>Net After CN</th>{admin&&<th>Margin</th>}{showPerformaConvert&&<th>Convert to Invoice</th>}</tr></thead>
               <tbody>
-                {!groupedRows.length && <tr><td colSpan={listColumnCount} className="oldDmsEmpty">No {showPerformaConvert ? "performa" : "sales invoice"} found for this period.</td></tr>}
+                {!groupedRows.length && <tr><td colSpan={listColumnCount} className="oldDmsEmpty">No {showPerformaConvert ? "proforma" : "sales invoice"} found for this period.</td></tr>}
                 {groupedRows.map((group) => (
                   <React.Fragment key={group.key}>
                     <tr className="oldDmsMonthRow" onClick={() => setMonthOpen((p) => ({ ...p, [group.key]: !p[group.key] }))}>
-                      <td colSpan={listColumnCount}><span>{monthOpen[group.key] ? <ChevronDown size={14} /> : <ChevronRight size={14} />}<b>{group.label}</b><small>{group.rows.length} {showPerformaConvert ? "performa" : "invoice"}{group.rows.length === 1 ? "" : "s"} • {money(group.rows.reduce((s, r) => s + Number(r.grandTotal || 0), 0))}</small></span></td>
+                      <td colSpan={listColumnCount}><span>{monthOpen[group.key] ? <ChevronDown size={14} /> : <ChevronRight size={14} />}<b>{group.label}</b><small>{group.rows.length} {showPerformaConvert ? "proforma" : "invoice"}{group.rows.length === 1 ? "" : "s"} • {money(group.rows.reduce((s, r) => s + Number(r.grandTotal || 0), 0))}</small></span></td>
                     </tr>
                     {monthOpen[group.key] && group.rows.map((r, idx) => (
                       <tr key={r._id}>
                         <td>{idx + 1}</td>
-                        <td><StatusBadge value={r.workflowStatus || r.status || "POSTED"} /></td>
+                        <td><StatusBadge value={proformaDisplay(r.workflowStatus || r.status || "POSTED")} /></td>
                         <td>{showPerformaConvert && String(r.status || r.workflowStatus || "").toUpperCase() === "CONVERTED"
-                          ? <span title={`Converted to ${r.convertedInvoiceNo || "Invoice"}`}>{r.invoiceNo || "—"}</span>
-                          : <button className="tableClickLink" onClick={() => openInvoiceEdit(r)} title={showPerformaConvert ? "Edit Performa Invoice" : "Edit Sales Invoice"}>{r.invoiceNo || "—"}</button>}</td>
+                          ? <span title={`Converted to ${r.convertedInvoiceNo || "Invoice"}`}>{proformaDisplay(r.invoiceNo || "—")}</span>
+                          : <button className="tableClickLink" onClick={() => openInvoiceEdit(r)} title={showPerformaConvert ? "Edit Proforma Invoice" : "Edit Sales Invoice"}>{String(r.invoiceNo || "—").replace(/^Performa(?=\s+Invoice-)/i,"Proforma")}</button>}</td>
                         <td>{ymd(r.date || r.createdAt)}</td>
                         <td><button className="tableClickLink" onClick={() => openInvoiceActions(r)} title="Open invoice actions">{r.partyNameDisplay || r.customerNameSnapshot || "—"}</button></td>
                         <td>{money(customerMap.get(String(r.customerGlobalId || ""))?.creditLimit || 0)}</td>
@@ -1367,17 +1440,17 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
             <section className="panel modalPanel" style={{ maxWidth: 620 }}>
               <div className="formTitle">
                 <div>
-                  <h3><FileText size={18}/> {String(actionInvoice.invoiceType || "INVOICE").toUpperCase() === "PERFORMA" ? "Performa Actions" : "Invoice Actions"}</h3>
-                  <span>{actionInvoice.invoiceNo} • {actionInvoice.partyNameDisplay || actionInvoice.customerNameSnapshot || "Party"}</span>
+                  <h3><FileText size={18}/> {String(actionInvoice.invoiceType || "INVOICE").toUpperCase() === "PERFORMA" ? "Proforma Actions" : "Invoice Actions"}</h3>
+                  <span>{proformaDisplay(actionInvoice.invoiceNo)} • {actionInvoice.partyNameDisplay || actionInvoice.customerNameSnapshot || "Party"}</span>
                 </div>
                 <div className="formTitleActions"><button className="iconBtn" type="button" onClick={() => setActionInvoice(null)}><X/></button></div>
               </div>
               <div className="formGrid" style={{ gridTemplateColumns: "repeat(2,minmax(0,1fr))" }}>
-                <button className="btn primary" type="button" onClick={() => { const row = actionInvoice; setActionInvoice(null); openInvoicePdf(row); }}><FileText size={15}/> View / Print {String(actionInvoice.invoiceType || "INVOICE").toUpperCase() === "PERFORMA" ? "Performa" : "Invoice"}</button>
-                <button className="btn ghost" type="button" onClick={() => { const row = actionInvoice; setActionInvoice(null); openInvoicePdf(row, true); }}><Download size={15}/> Download {String(actionInvoice.invoiceType || "INVOICE").toUpperCase() === "PERFORMA" ? "Performa" : "Invoice"}</button>
+                <button className="btn primary" type="button" onClick={() => { const row = actionInvoice; setActionInvoice(null); openInvoicePdf(row); }}><FileText size={15}/> View / Print {String(actionInvoice.invoiceType || "INVOICE").toUpperCase() === "PERFORMA" ? "Proforma" : "Invoice"}</button>
+                <button className="btn ghost" type="button" onClick={() => { const row = actionInvoice; setActionInvoice(null); openInvoicePdf(row, true); }}><Download size={15}/> Download {String(actionInvoice.invoiceType || "INVOICE").toUpperCase() === "PERFORMA" ? "Proforma" : "Invoice"}</button>
                 {String(actionInvoice.invoiceType || "INVOICE").toUpperCase() !== "PERFORMA" && (<>
-                  <button className="btn ghost" type="button" disabled={emailSendingId === actionInvoice._id} onClick={() => sendInvoiceMail(actionInvoice)}><Mail size={15}/>{emailSendingId === actionInvoice._id ? " Sending..." : " Send Invoice Mail"}</button>
-                  {String(actionInvoice.workflowStatus || "").toUpperCase() !== "DELIVERED" && (
+                  <button className="btn ghost" type="button" disabled={invoiceQueue==="ORDER" || emailSendingId === actionInvoice._id} onClick={() => sendInvoiceMail(actionInvoice)}><Mail size={15}/>{emailSendingId === actionInvoice._id ? " Sending..." : " Send Invoice Mail"}</button>
+                  {!actionInvoice.sourceOrderId && actionInvoice.billingMode!=="ORDER" && String(actionInvoice.workflowStatus || "").toUpperCase() !== "DELIVERED" && (
                     <button className="btn ghost" type="button" onClick={() => { const row = actionInvoice; setActionInvoice(null); openDelivery(row); }}><PackageCheck size={15}/> Mark Delivered</button>
                   )}
                 </>)}
@@ -1451,46 +1524,48 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
 
       <FormLayoutControls/>
         <div className="oldDmsCreateHead">
-          <div><b>{editId
-            ? `${currentInvoiceType === "PERFORMA" ? "EDIT PERFORMA INVOICE" : "EDIT SALES INVOICE"} ${header.invoiceNo || ""}`
+          <div><b>{orderMode ? `${editId?"EDIT ORDER":"CREATE ORDER"}${editId?` • ${header.invoiceNo}`:""}` : editId
+            ? `${currentInvoiceType === "PERFORMA" ? "EDIT PROFORMA INVOICE" : "EDIT SALES INVOICE"} ${proformaDisplay(header.invoiceNo || "")}`
             : sourceOrderId
               ? `INVOICE • ${orderDraft?.orderNo || header.orderNo || ""}`
-              : currentInvoiceType === "PERFORMA" ? "CREATE PERFORMA INVOICE" : "CREATE SALES INVOICE"}</b><small>{fyLabel(fy)}</small></div>
+              : currentInvoiceType === "PERFORMA" ? "CREATE PROFORMA INVOICE" : "CREATE SALES INVOICE"}</b><small>{fyLabel(fy)}</small></div>
           <div>
-            {editId && <button className="oldDmsDeleteBtn" disabled={loading} onClick={deleteInvoice} title={currentInvoiceType === "PERFORMA" ? "Delete Performa" : "Delete Invoice"}><Trash2 size={15} /></button>}
+            {editId && !linkedInvoiceLocked && <button className="oldDmsDeleteBtn" disabled={loading} onClick={deleteInvoice} title={orderMode ? "Delete Order" : currentInvoiceType === "PERFORMA" ? "Delete Proforma" : "Delete Invoice"}><Trash2 size={15} /></button>}
             {embedded ? (onRemoveInvoice && <button className="oldDmsCloseBtn" onClick={onRemoveInvoice} title="Remove this invoice"><X size={17} /></button>) : <button className="oldDmsCloseBtn" onClick={backToList} title="Back to Sales Invoice List"><X size={17} /></button>}
           </div>
         </div>
 
+        {orderLocked && <div className="resultBanner">Order already in workflow. Details are read-only; return to the order list for status actions.</div>}
+        {editId&&linkedInvoiceLocked&&<div className="resultBanner">Order-linked invoice. Use the order workflow for cancellation and delivery.</div>}
+        <fieldset disabled={Boolean(orderLocked||editId&&linkedInvoiceLocked)} style={{display:"contents",border:0,padding:0,margin:0,minWidth:0}}>
         <div className="oldDmsTopLine" data-layout-box="partyBox">
-          {!sourceOrderId && <label data-invoice-field="invoiceType"><span>Invoice Type *</span><select value={currentInvoiceType} disabled={Boolean(editId)} onChange={(e) => changeInvoiceType(e.target.value)}><option value="INVOICE">Invoice</option><option value="PERFORMA">Performa</option></select></label>}
+          {!orderMode && !sourceOrderId && <label data-invoice-field="invoiceType"><span>Invoice Type *</span><select value={currentInvoiceType} disabled={Boolean(editId) || batchMode} onChange={(e) => changeInvoiceType(e.target.value)}><option value="INVOICE">Invoice</option>{performaUnlocked && <option value="PERFORMA">Proforma</option>}</select></label>}
           <label data-invoice-field="buyer" className="od-wide"><span>Buyer / Party *</span><div className="lookupSelectRow"><select value={customerId} onChange={(e) => setCustomerId(e.target.value)}><option value="">Select Buyer / Party</option>{customers.map((c) => <option key={c.globalCustomerId} value={c.globalCustomerId}>{partyOptionLabel(c)}</option>)}</select><CreateLookupButton to="/dms/customers" label="Create" resource="customer" selectedValue={customerId} onReturn={load} /></div></label>
-          <label data-invoice-field="date"><span>Order Date *</span><input type="date" value={header.date} onChange={(e) => setH("date", e.target.value)} /></label>
+          <label data-invoice-field="date"><span>{orderMode?"Order Date":"Invoice Date"} *</span><input type="date" value={header.date} onChange={(e) => setH("date", e.target.value)} /></label>
           <label data-invoice-field="invoice" className="od-wide">
-            <span>{currentInvoiceType === "PERFORMA" ? "Performa Number" : "Invoice Number"} *{!editId && currentInvoiceType === "INVOICE" && activeInvoiceSeries?.cashInvoice ? " • UNREGISTERED / CASH (C)" : ""}</span>
+            <span>{orderMode ? "Order Number" : currentInvoiceType === "PERFORMA" ? "Proforma Number" : "Invoice Number"} *{!editId && currentInvoiceType === "INVOICE" && activeInvoiceSeries?.cashInvoice ? " • UNREGISTERED / CASH (C)" : ""}</span>
             <div style={{ display: "flex", alignItems: "center", gap: 6, width: "100%" }}>
-              {!editId && invoicePrefix && <strong style={{ whiteSpace: "nowrap", fontSize: "inherit" }}>{invoicePrefix}</strong>}
+              {!orderMode && !editId && invoicePrefix && <strong style={{ whiteSpace: "nowrap", fontSize: "inherit" }}>{invoicePrefix}</strong>}
               <input
                 style={{ flex: "1 1 90px", minWidth: 60, width: "100%" }}
-                value={header.invoiceNo}
-                inputMode={editId ? undefined : "numeric"}
-                readOnly={!editId && currentInvoiceType === "PERFORMA"}
+                value={editId && currentInvoiceType === "PERFORMA" ? proformaDisplay(header.invoiceNo) : header.invoiceNo}
+                inputMode={orderMode || editId ? undefined : "numeric"}
+                readOnly={currentInvoiceType === "PERFORMA"}
                 onChange={(e) => {
-                  if (!editId && currentInvoiceType === "PERFORMA") return;
-                  const value = editId ? e.target.value : e.target.value.replace(/\D/g, "");
+                  if (currentInvoiceType === "PERFORMA") return;
+                  const value = orderMode || editId ? e.target.value : e.target.value.replace(/\D/g, "");
                   if (!editId) invoiceNoManuallyEditedRef.current = true;
                   setH("invoiceNo", value);
                 }}
-                placeholder={nextInvoiceNo || (editId ? (currentInvoiceType === "PERFORMA" ? "Performa Number" : "Invoice Number") : "Number only")}
+                placeholder={nextInvoiceNo || (editId ? (currentInvoiceType === "PERFORMA" ? "Proforma Number" : "Invoice Number") : "Number only")}
                 autoComplete="off"
               />
-              {!editId && invoiceSuffix && <strong style={{ whiteSpace: "nowrap", fontSize: "inherit" }}>{invoiceSuffix}</strong>}
+              {!orderMode && !editId && invoiceSuffix && <strong style={{ whiteSpace: "nowrap", fontSize: "inherit" }}>{invoiceSuffix}</strong>}
             </div>
-            {!editId && fullInvoiceNumberPreview && <small>Full printed {currentInvoiceType === "PERFORMA" ? "performa" : "invoice"} number: <b>{fullInvoiceNumberPreview}</b></small>}
-            {!editId && !activeInvoiceSeries && (currentInvoiceType === "PERFORMA" || customerId) && <small>Loading the {currentInvoiceType === "PERFORMA" ? "fixed Performa" : "selected party's invoice"} series...</small>}
+            {!orderMode && !editId && fullInvoiceNumberPreview && <small>Full printed {currentInvoiceType === "PERFORMA" ? "proforma" : "invoice"} number: <b>{fullInvoiceNumberPreview}</b></small>}
+            {!orderMode && !editId && !activeInvoiceSeries && (currentInvoiceType === "PERFORMA" || customerId) && <small>Loading the {currentInvoiceType === "PERFORMA" ? "fixed Proforma" : "selected party's invoice"} series...</small>}
           </label>
-          {!sourceOrderId && <label data-invoice-field="warehouse" className="od-warehouse"><span>Warehouse *</span><select value={header.warehouseId || ""} onChange={(e) => setH("warehouseId", e.target.value)}><option value="">Select Warehouse</option>{warehouses.map((w) => <option key={w._id} value={w._id}>{w.title || w.reference || "Warehouse"}</option>)}</select></label>}
-          {currentInvoiceType === "INVOICE" && totals.grand > 49999 && <label data-invoice-field="arn"><span>ARN Number *</span><input value={header.arn} onChange={(e) => setH("arn", e.target.value)} /></label>}
+          {!orderMode && currentInvoiceType === "INVOICE" && totals.grand > 49999 && <label data-invoice-field="arn"><span>ARN Number *</span><input value={header.arn} onChange={(e) => setH("arn", e.target.value)} /></label>}
 
 
           {customer && <label data-invoice-field="customerGrade"><span>Assigned customer grade</span><input readOnly value={`${customer.gradeCode || "No grade"}${customer.gradeName ? ` - ${customer.gradeName}` : ""} (${Number(customer.gradeDiscountPct || 0)}%)`} /><small>Included once in the initial Basic price</small></label>}
@@ -1545,6 +1620,8 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
               <label data-invoice-field="basic" className={billingErrorMap.has(i) ? "od-error" : ""}><span>Basic ₹ ex GST</span><input type="number" step="0.01" value={r.basicRate || 0} onChange={(e) => changeBasicRate(i, Number(e.target.value))} />{billingErrorMap.has(i) && <small>{billingErrorMap.get(i)}</small>}</label>
               <label data-invoice-field="gst"><span>GST %</span><input readOnly value={r.gstRate || 0} /></label>
               <label data-invoice-field="total"><span>Basic Total</span><input type="text" inputMode="decimal" value={basicTotalEdit?.index === i ? basicTotalEdit.value : String(r.taxable ?? "")} onFocus={(e) => beginBasicTotalEdit(i, e.currentTarget.value)} onChange={(e) => editBasicTotal(i, e.target.value)} onBlur={() => finishBasicTotalEdit(i)} aria-label="Basic Total" /></label>
+              {chargeOptions.monthlyDiscount&&<label data-invoice-field="monthlyTargetPct"><span>Monthly target %</span><input readOnly value={discounts.lines[i]?.monthlyPct||0}/><small>Configured: {discounts.lines[i]?.configuredMonthlyPct||0}% · </small><small>{!targetReady?"Checking target…":discounts.lines[i]?.targetAchieved?"TARGET ACHIEVED":discounts.lines[i]?.targetQty>0?`${discounts.lines[i].achievedQty} / ${discounts.lines[i].targetQty} ${discounts.lines[i].targetUnit||r.basicUnit||""}${discounts.lines[i].eligible?" · ACHIEVED WITH THIS INVOICE":""}`:"NO MONTHLY TARGET"}</small></label>}
+              {chargeOptions.monthlyDiscount&&<label data-invoice-field="monthlyDiscountAmount"><span>Monthly discount ₹</span><input readOnly value={money(discounts.lines[i]?.monthly||0)}/></label>}
               <button className="oldDmsRemoveBtn" disabled={rows.length === 1} onClick={() => setRows((rs) => rs.filter((_, x) => x !== i))} title="Remove Product"><Trash2 size={14} /></button>
             </div>
           ))}
@@ -1554,6 +1631,9 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
         <div className="oldDmsAdjustHead oldDmsAdjustMasterHead oldDmsAdjustmentOneRow invoiceChargesBox" data-layout-box="adjustBox">
           <b className="oldDmsAdjustTitle">Charges</b>
           <InvoiceChargeOptions value={chargeOptions} onChange={setChargeOptions}/>
+          {chargeOptions.monthlyDiscount&&!targetReady&&<small role="status">{targetLookup.key===achievementKey&&targetLookup.error?targetLookup.error:"Checking monthly product target…"}</small>}
+          {admin&&customerId&&<button type="button" className="btn ghost" onClick={()=>setShowYearlyRewards(true)}>Yearly target rewards</button>}
+          {showYearlyRewards&&customerId&&<YearlyProductRewards customerId={customerId} onClose={()=>setShowYearlyRewards(false)}/>}
           {["Charges"].map((type) => {
             const selectedId = selectedAdjustmentMaster[type] || "";
             return <div className={`oldDmsAdjustmentInline oldDmsAdjustmentInline${type}`} key={type}>
@@ -1576,34 +1656,38 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
           <div className="oldDmsHsnBlock" data-layout-box="detailsBox">
             <div className="oldDmsMiniFields">
               <label data-invoice-field="gstType"><span>GST Type</span>{autoGstType?<><input readOnly value={header.gstType==="IGST"?"IGST":"CGST + SGST"}/><small>Auto from GST state code</small></>:<select value={header.gstType} onChange={(e) => setH("gstType", e.target.value)}><option value="CGST_SGST">CGST + SGST</option><option value="IGST">IGST</option></select>}</label>
-              <label data-invoice-field="order"><span>Order No.</span><input value={header.orderNo} readOnly={Boolean(sourceOrderId)} onChange={(e) => setH("orderNo", e.target.value)} /></label>
+              {!orderMode&&<label data-invoice-field="order"><span>Order No.</span><input value={header.orderNo} readOnly={Boolean(sourceOrderId)} onChange={(e) => setH("orderNo", e.target.value)} /></label>}
               <label data-invoice-field="packages"><span>Packages</span><input type="number" value={header.noOfPackages} onChange={(e) => setH("noOfPackages", Number(e.target.value))} /></label>
               <label data-invoice-field="delivery"><span>Delivery Boy</span><input value={header.deliveryBoy} onChange={(e) => setH("deliveryBoy", e.target.value)} /></label>
               <label data-invoice-field="remarks" className="od-remarks"><span>Remarks</span><input value={header.remarks} onChange={(e) => setH("remarks", e.target.value)} /></label>
             </div>
 
-            <div className="oldDmsMiniFields oldDmsEinvoiceFields">
+            {!orderMode&&<div className="oldDmsMiniFields oldDmsEinvoiceFields">
               <label data-invoice-field="eStatus"><span>GST e-Invoice Status</span><select disabled={currentInvoiceType === "PERFORMA"} value={header.eInvoice?.status || "NOT_GENERATED"} onChange={(e) => setEInvoice("status", e.target.value)}><option value="NOT_GENERATED">Not Generated</option><option value="PENDING">Pending</option><option value="GENERATED">Generated</option><option value="CANCELLED">Cancelled</option></select></label>
               <label data-invoice-field="irn" className="od-wide"><span>IRN</span><input disabled={currentInvoiceType === "PERFORMA"} value={header.eInvoice?.irn || ""} onChange={(e) => setEInvoice("irn", e.target.value)} placeholder="64-character Invoice Reference Number" /></label>
               <label data-invoice-field="ack"><span>Ack No.</span><input disabled={currentInvoiceType === "PERFORMA"} value={header.eInvoice?.ackNo || ""} onChange={(e) => setEInvoice("ackNo", e.target.value)} /></label>
               <label data-invoice-field="ackDate"><span>Ack Date</span><input disabled={currentInvoiceType === "PERFORMA"} type="date" value={header.eInvoice?.ackDate || ""} onChange={(e) => setEInvoice("ackDate", e.target.value)} /></label>
-              <label data-invoice-field="qr" className="od-wide"><span>Signed QR Payload</span><textarea disabled={currentInvoiceType === "PERFORMA"} rows="2" value={header.eInvoice?.signedQrPayload || ""} onChange={(e) => setEInvoice("signedQrPayload", e.target.value)} placeholder={currentInvoiceType === "PERFORMA" ? "Performa does not generate GST e-Invoice data" : "Paste IRP signed QR payload; later GST API will auto-fill this"} /></label>
-            </div>
+              <label data-invoice-field="qr" className="od-wide"><span>Signed QR Payload</span><textarea disabled={currentInvoiceType === "PERFORMA"} rows="2" value={header.eInvoice?.signedQrPayload || ""} onChange={(e) => setEInvoice("signedQrPayload", e.target.value)} placeholder={currentInvoiceType === "PERFORMA" ? "Proforma does not generate GST e-Invoice data" : "Paste IRP signed QR payload; later GST API will auto-fill this"} /></label>
+            </div>}
 
             {!!hsnSummary.length && <div className="oldDmsHsnWrap"><table><thead><tr><th>HSN</th><th>Taxable Value</th><th>Rate</th>{header.gstType === "IGST" ? <th>IGST</th> : <><th>CGST</th><th>SGST</th></>}<th>Total</th></tr></thead><tbody>{hsnSummary.map((h) => <tr key={`${h.hsn}-${h.rate}`}><td>{h.hsn}</td><td>{money(h.taxable)}</td><td>{h.rate}%</td>{header.gstType === "IGST" ? <td>{money(h.igst)}</td> : <><td>{money(h.cgst)}</td><td>{money(h.sgst)}</td></>}<td>{money(h.total)}</td></tr>)}<tr className="od-hsn-total"><td>TOTAL (Pre-Round)</td><td>{money(totals.taxable)}</td><td></td>{header.gstType === "IGST" ? <td>{money(totals.tax)}</td> : <><td>{money(taxSummary.cgstTotal)}</td><td>{money(taxSummary.sgstTotal)}</td></>}<td>{money(totals.taxable + totals.tax)}</td></tr><tr><td colSpan={header.gstType === "IGST" ? 4 : 5}>ROUND OFF</td><td>{money(totals.roundOff)}</td></tr><tr className="od-hsn-grand"><td colSpan={header.gstType === "IGST" ? 4 : 5}>GRAND TOTAL</td><td>{money(totals.grand)}</td></tr></tbody></table></div>}
           </div>
 
           <div className="oldDmsTotals" data-layout-box="totalsBox">
-            <div><span>Total</span><b>{money(totals.lineSubtotal)}</b></div>
+            <div><span>Basic Total</span><b>{money(totals.lineSubtotal)}</b></div>
+            {chargeOptions.cd&&<div><span>Cash Discount</span><b>-{money(discounts.cash)}</b></div>}
+            {chargeOptions.quantityDiscount&&<div><span>Quantity Discount {discounts.lines.find(l=>l.quantitySlab)?.quantitySlab?`(${discounts.lines.find(l=>l.quantitySlab).quantityPct}% · ₹${money(discounts.lines.find(l=>l.quantitySlab).quantitySlab.min)}–${discounts.lines.find(l=>l.quantitySlab).quantitySlab.max==null?'UNLIMITED':`₹${money(discounts.lines.find(l=>l.quantitySlab).quantitySlab.max)}`})`:'(NO MATCHING SLAB)'}</span><b>-{money(discounts.quantity)}</b></div>}
+            {chargeOptions.monthlyDiscount&&<div><span>Monthly Target Discount</span><b>-{money(discounts.monthly)}</b></div>}
             <div><span>Charges Total</span><b>{money(totals.chargesTotal)}</b></div>
             <div><span>Taxable Value</span><b>{money(totals.taxable)}</b></div>
             {header.gstType === "IGST" ? <div><span>IGST</span><b>{money(totals.tax)}</b></div> : <><div><span>CGST</span><b>{money(taxSummary.cgstTotal)}</b></div><div><span>SGST</span><b>{money(taxSummary.sgstTotal)}</b></div></>}
             <div><span>Round Off</span><b>{money(totals.roundOff)}</b></div>
             <div className="grand"><span>Grand Total</span><b>{money(totals.grand)}</b></div>
-            {!(embedded || batchMode) && <button className="oldDmsSubmitBtn" disabled={loading || !customerId || !String(header.invoiceNo || "").trim()} onClick={() => saveInvoice()}>{loading ? "Saving..." : editId ? (currentInvoiceType === "PERFORMA" ? "Update Performa Invoice" : "Update Sales Invoice") : (currentInvoiceType === "PERFORMA" ? "Create Performa Invoice" : "Create Sales Invoice")}</button>}
+            {!(embedded || batchMode) && <button className="oldDmsSubmitBtn" disabled={loading || orderLocked || Boolean(editId&&linkedInvoiceLocked) || !customerId || !String(header.invoiceNo || "").trim()} onClick={() => saveInvoice()}>{loading ? "Saving..." : orderMode ? (editId ? "Update Order" : "Create Order") : editId ? (currentInvoiceType === "PERFORMA" ? "Update Proforma Invoice" : "Update Sales Invoice") : (currentInvoiceType === "PERFORMA" ? "Create Proforma Invoice" : "Create Sales Invoice")}</button>}
             {(embedded || batchMode) && <div className="oldDmsEmpty">This invoice will be posted with <b>Submit All Invoices</b>.</div>}
           </div>
         </div>
+        </fieldset>
       </section>
       </SalesInvoiceLayout>
     </>
@@ -1638,7 +1722,7 @@ export default function SalesInvoicePage({ embedded = false, batchIndex = 1, bat
           onRemoveInvoice={() => removeExtraInvoice(key)}
         />
       ))}
-      {!editId && <div className="formActions" style={{ justifyContent: "flex-end", gap: 8, marginTop: 12 }}>
+      {!orderMode && !editId && currentInvoiceType !== "PERFORMA" && <div className="formActions" style={{ justifyContent: "flex-end", gap: 8, marginTop: 12 }}>
         <button type="button" className="btn ghost" onClick={addMoreInvoice}><Plus size={15}/> Add More Invoices</button>
         {batchMode && <button type="button" className="btn primary" disabled={batchSaving} onClick={submitAllInvoices}>{batchSaving ? "Submitting..." : `Submit All Invoices (${extraInvoiceKeys.length + 1})`}</button>}
       </div>}

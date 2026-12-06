@@ -48,6 +48,10 @@ function hashRouteStaticFallbacks() {
 
 export default defineConfig({
   plugins: [react(), hashRouteStaticFallbacks()],
-  server: { port: 5173 },
+  server: {
+    port: 3000,
+    strictPort: false, // Automatically tries 3001, 3002, etc. if 3000 is busy
+  },
   build: { sourcemap: false },
 });
+

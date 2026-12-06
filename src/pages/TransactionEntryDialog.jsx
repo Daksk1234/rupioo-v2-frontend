@@ -1,3 +1,5 @@
+import FinancialPartyPicker,{financialPartyGroup} from "../components/FinancialPartyPicker.jsx";
+import {fetchFinancialPartyOptions} from "../lib/financialPartyOptions.js";
 import React,{useEffect,useMemo,useState} from "react";
 import {ArrowLeft,Download,Plus,Trash2,Upload} from "lucide-react";
 import {useNavigate} from "react-router-dom";
@@ -13,7 +15,7 @@ const strictDate=s=>{
  if(match){[,y,m,d]=match;}else{match=/^(\d{2})-(\d{2})-(\d{4})$/.exec(v);if(!match)return false;[,d,m,y]=match;}
  const dt=new Date(Date.UTC(+y,+m-1,+d));return +y>=1900&&+y<=2100&&dt.getUTCFullYear()===+y&&dt.getUTCMonth()===+m-1&&dt.getUTCDate()===+d;
 };
-const partyLabel=p=>p.type==="CASH_ACCOUNT"?"CASH":`${p.name} • ${p.type}${p.subtype?` • ${p.subtype}`:""}${p.identifier?` • ${p.identifier}`:""}`;
+const partyLabel=p=>p.type==="CASH_ACCOUNT"?"CASH":`${p.name} • ${p.ledgerAccount?"LEDGER ACCOUNT":p.type}${p.subtype?` • ${p.subtype}`:""}${p.identifier?` • ${p.identifier}`:""}`;
 const isCashReference=value=>String(value||"").trim().toUpperCase()==="CASH";
 const csvCell=x=>`"${String(x??"").replaceAll('"','""')}"`;
 export function downloadTransactionTemplate(channel){
@@ -28,7 +30,7 @@ export default function TransactionEntryPage({channel="cash",initialTab="single"
  const[banks,setBanks]=useState([]),[parties,setParties]=useState([]),[rows,setRows]=useState([blank()]);
  const[bankDefault,setBankDefault]=useState(""),[file,setFile]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState(""),[success,setSuccess]=useState("");
  useEffect(()=>{
-  api(`/transactions/voucher-party-options${isBulk?"":"?includeSystemCash=1"}`).then(d=>setParties(Array.isArray(d)?d:(d.items||[]))).catch(e=>setError(e.message));
+  fetchFinancialPartyOptions().then(setParties).catch(e=>setError(e.message));
   fetchCompanyBankAccounts().then(list=>{
     setBanks(list);const mainNumber=String(getUser()?.companyProfile?.bankDetails?.accountNumber||"").replace(/\s/g,"");
     const preferred=list.find(x=>x.isPrimary)||(mainNumber?list.find(x=>String(x.accountNumber||"").replace(/\s/g,"")===mainNumber):null)||list[0];
@@ -139,11 +141,11 @@ export default function TransactionEntryPage({channel="cash",initialTab="single"
     {!isBank&&<div className="financeSafetyNote">CASH upload columns, in order: <strong>Date · Party Name · Remarks · Mode · Debit · Credit</strong>. Enter CASH in Mode. Leave Party Name blank to detect a unique party from Remarks. Unmatched or ambiguous names post to Suspense, never to a guessed customer. Debit decreases cash; Credit increases cash.</div>}
     <div className="formActions"><button className="btn primary" disabled={busy||!file} onClick={upload}><Upload size={15}/>{busy?"Uploading…":"Upload & Post"}</button></div>
    </div>:<>
-    <datalist id="transaction-master-parties">{[...parties,...banks.map(companyBankParty)].map(p=><option key={`${p.type}-${p.id}`} value={partyLabel(p)}/>)}</datalist>
+
     <div className="transactionLineTableScroll"><table className="transactionLineTable"><thead><tr><th>Date *</th><th>Party Name *</th><th>Receipt / Payment *</th>{isBank&&<th>Bank Account *</th>}<th>Amount *</th><th>Remarks</th><th aria-label="Remove line"/></tr></thead>
     <tbody>{rows.map((r,i)=><tr key={r.key}>
      <td><input aria-label={`Date line ${i+1}`} value={r.date} placeholder="DD-MM-YYYY" onChange={e=>field(r.key,"date",e.target.value)}/></td>
-     <td><input aria-label={`Party line ${i+1}`} value={r.partyName} list="transaction-master-parties" placeholder="Search party or company bank account" onChange={e=>updateParty(r.key,e.target.value)}/></td>
+     <td><FinancialPartyPicker ariaLabel={`Party line ${i+1}`} value={r.partyName} options={[...parties,...banks.map(companyBankParty)].map(p=>({value:partyLabel(p),group:financialPartyGroup(p)}))} allowManual onChange={value=>updateParty(r.key,value)}/></td>
      <td><select aria-label={`Transaction mode line ${i+1}`} value={r.transactionType} onChange={e=>field(r.key,"transactionType",e.target.value)}><option value="RECEIPT">Receipt</option><option value="PAYMENT">Payment</option></select></td>
      {isBank&&<td><select aria-label={`Bank line ${i+1}`} value={r.bankAccountId} onChange={e=>field(r.key,"bankAccountId",e.target.value)}><option value="">Select Account</option>{banks.map(b=><option key={b._id} value={b._id}>{b.bankName} · {b.accountNumber}</option>)}</select></td>}
      <td><input aria-label={`Amount line ${i+1}`} type="number" min="0.01" step="0.01" value={r.amount} onChange={e=>field(r.key,"amount",e.target.value)}/></td>

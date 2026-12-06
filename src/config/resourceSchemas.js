@@ -37,7 +37,7 @@ export const resourceSchemas={
   "/dms/purchase-invoices":document,
   "/dms/purchase-returns":document,
   "/dms/stock":stock,
-  "/dms/warehouses":[f("title","Warehouse Name"),f("reference","Warehouse Code"),f("address","Address"),f("pincode","Pincode"),f("manager","Manager"),f("mobile","Warehouse Mobile"),f("contactEmail","Warehouse Contact Email","email"),f("loginEmail","App Login Email","email"),f("loginPassword","App Login / Reset Password","password"),f("isMainWarehouse","Permanent Main Warehouse","checkbox"),f("status","Status","select",["ACTIVE","INACTIVE"])],
+  "/dms/warehouses":[f("title","Warehouse Name"),f("address","Address"),f("pincode","Pincode"),f("manager","Manager"),f("mobile","Warehouse Mobile"),f("contactEmail","Warehouse Contact Email","email"),f("loginEmail","App Login Email","email"),f("loginPassword","App Login / Reset Password","password"),f("isMainWarehouse","Permanent Main Warehouse","checkbox"),f("status","Status","select",["ACTIVE","INACTIVE"])],
   "/dms/stock-transfer":[f("title","Product / Transfer"),f("reference","Transfer No."),f("date","Date","date"),f("quantity","Quantity","number"),f("from","From Warehouse"),f("to","To Warehouse"),f("status","Status","select",["DRAFT","DISPATCHED","RECEIVED","CANCELLED"]),f("notes","Remarks","textarea")],
   "/dms/closing-stock":stock,
   "/dms/stock-ageing":report,

@@ -1,6 +1,5 @@
-import {applyVariableDiscountsToOrder} from "../lib/variableDiscounts.js";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   Boxes,
   CheckCircle2,
@@ -21,10 +20,8 @@ import {
   X,
 } from "lucide-react";
 import PageHeader from "../components/PageHeader.jsx";
-import WarehouseClosingReview from "../components/WarehouseClosingReview.jsx";
 import { api, getUser } from "../lib/api.js";
 import { currentFinancialYear, financialYearFromDate, financialYearOptions } from "../lib/financialYear.js";
-import { fetchTransactionParties, partyOptionLabel } from "../lib/partyDirectory.js";
 
 const upper = (v) => String(v || "").trim().toUpperCase();
 const money = (v) => `₹${Number(v || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -43,78 +40,14 @@ const localToday = () => {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 };
 const round2 = (v) => Math.round((Number(v || 0) + Number.EPSILON) * 100) / 100;
-const newOrderRow = () => ({ productId: "", qty: 1, rate: 0, gradeDiscountPct: 0, discountPct: 0, gstRate: 0, unit: "PCS" });
-const orderLine = (row) => {
-  const qty = Math.max(0, Number(row?.qty || 0));
-  const rate = Math.max(0, Number(row?.rate || 0));
-  const gradePct = Math.min(100, Math.max(0, Number(row?.gradeDiscountPct || 0)));
-  const discountPct = Math.min(100, Math.max(0, Number(row?.discountPct || 0)));
-  const gstRate = Math.max(0, Number(row?.gstRate || 0));
-  const basic = round2(qty * rate);
-  // Apply the customer grade once to the ex-GST unit price, then any truly
-  // additional discount. This matches the invoice's displayed Basic ₹.
-  const afterGradeRate = round2(rate * (1 - gradePct / 100));
-  const afterLineRate = round2(afterGradeRate * (1 - discountPct / 100));
-  const taxable = round2(qty * afterLineRate);
-  const discount = round2(basic - taxable);
-  const tax = round2(taxable * gstRate / 100);
-  return { basic, afterGradeRate, discount, taxable, tax, total: round2(taxable + tax) };
-};
-const fetchOrderProducts = async (financialYear) => {
-  const limit = 200;
-  const first = await api(`/catalog/old-dms-price-list/products?financialYear=${encodeURIComponent(financialYear)}&page=1&limit=${limit}`);
-  if (Array.isArray(first)) return first;
-  const items = Array.isArray(first?.items) ? [...first.items] : [];
-  const pages = Math.max(1, Number(first?.meta?.pages || 1));
-  if (pages > 1) {
-    const rest = await Promise.all(Array.from({ length: pages - 1 }, (_, i) =>
-      api(`/catalog/old-dms-price-list/products?financialYear=${encodeURIComponent(financialYear)}&page=${i + 2}&limit=${limit}`),
-    ));
-    rest.forEach((result) => {
-      const rows = Array.isArray(result) ? result : (result?.items || []);
-      if (Array.isArray(rows)) items.push(...rows);
-    });
-  }
-  return items;
-};
-
 const TAB_CONFIG = {
-  AUDIT: { label:"Warehouse Stock Audit", icon:Boxes, statuses:[] },
-  ORDERS: {
-    label: "All Orders",
-    icon: ClipboardCheck,
-    statuses: null,
-  },
-  VERIFY: {
-    label: "Verification",
-    icon: ShieldCheck,
-    statuses: ["OTP_PENDING", "ORDER_PLACED", "CREDIT_HOLD", "VERIFIED"],
-  },
-  WAREHOUSE: {
-    label: "Warehouse",
-    icon: Boxes,
-    statuses: ["STOCK_RESERVED", "SENT_TO_WAREHOUSE", "PICKING", "PACKING", "PACKED"],
-  },
-  ORDER_DESK: {
-    label: "Order Desk",
-    icon: FileText,
-    statuses: ["PACKED", "SENT_TO_ORDER_DESK", "INVOICED_PARTIAL", "INVOICED"],
-  },
-  DISPATCH: {
-    label: "Dispatch",
-    icon: Truck,
-    statuses: ["INVOICED", "INVOICED_PARTIAL", "READY_FOR_DISPATCH", "DELIVERY_ASSIGNED", "OUT_FOR_DELIVERY", "HANDED_TO_TRANSPORTER"],
-  },
-  RETURNS: {
-    label: "Returns",
-    icon: RefreshCw,
-    statuses: ["CANCELLATION_IN_PROCESS", "DELIVERY_FAILED", "RETURN_IN_TRANSIT", "RETURNED_TO_WAREHOUSE", "CREDIT_NOTE_PENDING"],
-  },
-  CLOSED: {
-    label: "Completed",
-    icon: CheckCircle2,
-    statuses: ["DELIVERED", "CLOSED", "CANCELLED", "REJECTED"],
-  },
+  ORDERS: {label:"All Orders",icon:ClipboardCheck,statuses:["DRAFT","SUBMITTED","OTP_PENDING","ORDER_PLACED","CREDIT_HOLD","VERIFIED","STOCK_RESERVED"]},
+  WAREHOUSE: {label:"Warehouse",icon:Boxes,statuses:["SENT_TO_WAREHOUSE","PICKING","PACKING"]},
+  ORDER_DESK: {label:"Order Desk",icon:FileText,statuses:["PACKED","SENT_TO_ORDER_DESK","INVOICED_PARTIAL"]},
+  DISPATCH: {label:"Dispatch",icon:Truck,statuses:["INVOICED","READY_FOR_DISPATCH","DELIVERY_ASSIGNED","OUT_FOR_DELIVERY"]},
+  RETURNS: {label:"Returns",icon:RefreshCw,statuses:["CANCELLATION_IN_PROCESS","DELIVERY_FAILED","RETURN_IN_TRANSIT","RETURNED_TO_WAREHOUSE","CREDIT_NOTE_PENDING"]},
+  CLOSED: {label:"Completed",icon:CheckCircle2,statuses:["DELIVERED","HANDED_TO_TRANSPORTER","CLOSED"]},
+  CANCELLED: {label:"Cancelled",icon:X,statuses:["CANCELLED","REJECTED"]},
 };
 
 const STATUS_TONE = {
@@ -198,8 +131,9 @@ function getPosition() {
 export default function OrderControlCenter({ initialTab = "ORDERS" }) {
   const navigate = useNavigate();
   const user = getUser();
-  const [fy, setFy] = useState(currentFinancialYear());
-  const [selectedMonth, setSelectedMonth] = useState(currentMonthName());
+  const [params]=useSearchParams();
+  const [fy, setFy] = useState(params.get("financialYear")||currentFinancialYear());
+  const [selectedMonth, setSelectedMonth] = useState(params.get("month")||currentMonthName());
   const [tab, setTab] = useState(initialTab);
   const [orders, setOrders] = useState([]);
   const [runs, setRuns] = useState([]);
@@ -213,25 +147,19 @@ export default function OrderControlCenter({ initialTab = "ORDERS" }) {
   const [packing, setPacking] = useState(null);
   const [warehouseRelease, setWarehouseRelease] = useState(null);
   const [dispatch, setDispatch] = useState(null);
-  const [customers, setCustomers] = useState([]);
-  const [products, setProducts] = useState([]);
-  const [slabRules,setSlabRules]=useState([]);
-  useEffect(()=>{api("/catalog/price-discount-rules").then(d=>setSlabRules((d.items||[]).filter(r=>r.basis==="QUANTITY").sort((a,b)=>a.code<b.code?-1:a.code>b.code?1:0))).catch(e=>setMsg(e.message))},[]);
-  const [warehouses, setWarehouses] = useState([]);
-  const [createOrder, setCreateOrder] = useState(null);
-  const [createOrderLoading, setCreateOrderLoading] = useState(false);
-
   const load = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
     try {
       const { fromDate, toDate } = monthBounds(fy, selectedMonth);
+      const url=`/sales-app/order-flow/orders?financialYear=${encodeURIComponent(fy)}&fromDate=${encodeURIComponent(fromDate)}&toDate=${encodeURIComponent(toDate)}&limit=200`;
+      const loadOrders=async()=>{const first=await api(url+"&page=1");const items=[...(first.items||[])];for(let page=2;page<=Number(first.meta?.pages||1);page++){const next=await api(url+`&page=${page}`);items.push(...(next.items||[]));}return {items:[...new Map(items.map(o=>[String(o._id),o])).values()]};};
       const [orderData, runData, boysData, noteData] = await Promise.all([
-        api(`/sales-app/order-flow/orders?financialYear=${encodeURIComponent(fy)}&fromDate=${encodeURIComponent(fromDate)}&toDate=${encodeURIComponent(toDate)}&limit=200`),
+        loadOrders(),
         api(`/sales-app/order-flow/delivery-runs?financialYear=${encodeURIComponent(fy)}`).catch(() => ({ items: [] })),
         api("/sales-app/order-flow/delivery-boys").catch(() => ({ items: [] })),
         api(`/sales-app/order-flow/credit-notes?financialYear=${encodeURIComponent(fy)}`).catch(() => ({ items: [] })),
       ]);
-      setOrders(orderData?.items || []);
+      setOrders((orderData?.items || []).filter(o=>{const day=String(o.date||o.createdAt||"").slice(0,10);return day>=fromDate&&day<=toDate;}));
       setRuns(runData?.items || []);
       setDeliveryBoys(boysData?.items || []);
       setCreditNotes(noteData?.items || []);
@@ -329,12 +257,8 @@ export default function OrderControlCenter({ initialTab = "ORDERS" }) {
     setLoading(true); setMsg("");
     try {
       const preview = await api(`/sales-app/order-flow/orders/${order._id}/warehouse-preview?financialYear=${encodeURIComponent(fy)}`);
-      const numberPreview = preview?.customerGlobalId
-        ? await api(`/transactions/sales-invoices/next-number?financialYear=${encodeURIComponent(fy)}&customerGlobalId=${encodeURIComponent(preview.customerGlobalId)}`).catch(() => null)
-        : null;
       setWarehouseRelease({
         ...preview,
-        invoiceNo: numberPreview?.invoiceNo || preview?.invoiceNo || "AUTO ON GENERATE",
         order,
         items: (preview?.items || []).map((x) => ({ ...x, warehouseId: x.warehouseId || "" })),
       });
@@ -382,162 +306,8 @@ export default function OrderControlCenter({ initialTab = "ORDERS" }) {
     ).then(() => setPacking(null));
   };
 
-  const openCreateOrder = async () => {
-    setMsg("");
-    setCreateOrderLoading(true);
-    try {
-      const [customerList, productResult, warehouseResult] = await Promise.all([
-        fetchTransactionParties(200),
-        fetchOrderProducts(fy),
-        api("/modules/dms/warehouses?status=ACTIVE&limit=200").catch(() => ({ items: [] })),
-      ]);
-      const productList = Array.isArray(productResult) ? productResult : [];
-      const warehouseList = Array.isArray(warehouseResult) ? warehouseResult : (warehouseResult?.items || []);
-      const salesCustomers = customerList.filter((c) => !["CREDITOR", "SUPPLIER"].includes(upper(c.partyType)));
-      setCustomers(salesCustomers);
-      setProducts(productList);
-      setWarehouses(warehouseList);
-      setCreateOrder({
-        date: localToday(),
-        customerGlobalId: "",
-        warehouseId: warehouseList.length === 1 ? String(warehouseList[0]._id) : "",
-        remarks: "",
-        items: [newOrderRow()],
-      });
-    } catch (e) {
-      setMsg(e.message || "Could not load the Create Order form");
-    } finally {
-      setCreateOrderLoading(false);
-    }
-  };
-
-  const setCreateOrderField = (key, value) => setCreateOrder((old) => old ? ({ ...old, [key]: value }) : old);
-  const setCreateOrderItem = (index, patch) => setCreateOrder((old) => old ? ({
-    ...old,
-    items: old.items.map((row, i) => i === index ? ({ ...row, ...patch }) : row),
-  }) : old);
-
-  const selectOrderCustomer = (customerGlobalId) => {
-    const customer = customers.find((c) => String(c.globalCustomerId) === String(customerGlobalId));
-    const gradeDiscountPct = Math.max(0, Number(customer?.gradeDiscountPct || 0));
-    setCreateOrder((old) => old ? ({
-      ...old,
-      customerGlobalId,
-      items: old.items.map((row) => row.productId ? ({ ...row, gradeDiscountPct }) : row),
-    }) : old);
-  };
-
-  const selectOrderProduct = (index, productId) => {
-    const product = products.find((p) => String(p._id) === String(productId));
-    if (!product) return setCreateOrderItem(index, { productId: "", rate: 0, gstRate: 0 });
-    const customer = customers.find((c) => String(c.globalCustomerId) === String(createOrder?.customerGlobalId));
-    const gstRate = Math.max(0, Number(product.gstRate || 0));
-    const mrp = Math.max(0, Number(product.mrp || 0));
-    const fallbackBasic = gstRate > 0 ? mrp / (1 + gstRate / 100) : mrp;
-    const rate = Math.max(0, Number(mrp > 0 ? fallbackBasic : (product.salePrice || product.basicSaleRate || product.salesRate || 0)));
-    setCreateOrderItem(index, {
-      productId: String(product._id),
-      rate: round2(rate),
-      gstRate,
-      unit: product.basicUnit || product.unit || "PCS",
-      gradeDiscountPct: Math.max(0, Number(customer?.gradeDiscountPct || 0)),
-      discountPct: 0,
-    });
-  };
-
-  const addOrderItem = () => setCreateOrder((old) => old ? ({ ...old, items: [...old.items, newOrderRow()] }) : old);
-  const removeOrderItem = (index) => setCreateOrder((old) => old ? ({ ...old, items: old.items.length <= 1 ? old.items : old.items.filter((_, i) => i !== index) }) : old);
-
-  const createOrderTotals = useMemo(() => {
-    const rows = createOrder?.items || [];
-    const totals=rows.reduce((sum, row) => {
-      const x = orderLine(row);
-      sum.basic += x.basic;
-      sum.discount += x.discount;
-      sum.taxable += x.taxable;
-      sum.tax += x.tax;
-      sum.total += x.total;
-      sum.qty += Math.max(0, Number(row.qty || 0));
-      return sum;
-    }, { basic: 0, discount: 0, taxable: 0, tax: 0, total: 0, qty: 0 });
-    const priced=applyVariableDiscountsToOrder(rows.map(row=>{const line=orderLine(row);return {qty:row.qty,taxable:line.taxable,gstRateSnapshot:row.gstRate}}),slabRules,{date:createOrder?.date,gradeCode:customers.find(c=>c.globalCustomerId===createOrder?.customerGlobalId)?.gradeCode||""});
-    return {...totals,discount:totals.discount+priced.variableDiscountTotal,taxable:Math.max(0,totals.taxable-priced.variableDiscountTotal),tax:priced.taxTotal,total:priced.grandTotal};
-  }, [createOrder,slabRules,customers]);
-
-  const saveCreatedOrder = async () => {
-    if (!createOrder) return;
-    if (!createOrder.customerGlobalId) return setMsg("Select a customer before creating the order");
-    if (!createOrder.warehouseId) return setMsg("Select a warehouse before creating the order");
-    const items = (createOrder.items || []).filter((row) => row.productId && Number(row.qty || 0) > 0);
-    if (!items.length || items.length !== createOrder.items.length) return setMsg("Select a product and enter quantity for every order row");
-    const orderFy = financialYearFromDate(createOrder.date) || fy;
-    const customer = customers.find((c) => String(c.globalCustomerId) === String(createOrder.customerGlobalId));
-    const warehouse = warehouses.find((w) => String(w._id) === String(createOrder.warehouseId));
-    const payload = {
-      date: createOrder.date,
-      orderDate: createOrder.date,
-      financialYear: orderFy,
-      orderChannel: "DMS_WEB",
-      source: "WEB",
-      customerGlobalId: createOrder.customerGlobalId,
-      customerId: createOrder.customerGlobalId,
-      customerName: customer?.localName || customer?.legalName || customer?.tradeName || "",
-      warehouseId: createOrder.warehouseId,
-      warehouseName: warehouse?.title || warehouse?.reference || "",
-      remarks: createOrder.remarks || "",
-      items: items.map((row) => {
-        const product = products.find((p) => String(p._id) === String(row.productId));
-        const totals = orderLine(row);
-        return {
-          productId: row.productId,
-          productName: product?.name || "",
-          nameSnapshot: product?.name || "",
-          sku: product?.sku || "",
-          hsnCode: product?.hsnCode || "",
-          qty: Number(row.qty),
-          unit: row.unit || product?.basicUnit || product?.unit || "PCS",
-          listRate: Number(row.rate || 0),
-          rate: totals.afterGradeRate,
-          basicRate: totals.afterGradeRate,
-          gradeDiscountPct: Number(row.gradeDiscountPct || 0),
-          discountPct: Number(row.discountPct || 0),
-          gstRate: Number(row.gstRate || 0),
-          taxable: totals.taxable,
-          lineTotal: totals.total,
-        };
-      }),
-      orderedQty: createOrderTotals.qty,
-      basicTotal: round2(createOrderTotals.basic),
-      discountTotal: round2(createOrderTotals.discount),
-      taxableTotal: round2(createOrderTotals.taxable),
-      taxTotal: round2(createOrderTotals.tax),
-      grandTotal: round2(createOrderTotals.total),
-    };
-
-    setCreateOrderLoading(true);
-    setMsg("");
-    try {
-      let result;
-      try {
-        result = await api(`/sales-app/orders?financialYear=${encodeURIComponent(orderFy)}`, { method: "POST", body: JSON.stringify(payload) });
-      } catch (primaryError) {
-        if (!/404|not found|cannot post/i.test(String(primaryError?.message || ""))) throw primaryError;
-        result = await api(`/sales-app/order-flow/orders?financialYear=${encodeURIComponent(orderFy)}`, { method: "POST", body: JSON.stringify(payload) });
-      }
-      const orderNo = result?.orderNo || result?.order?.orderNo || "Order";
-      setCreateOrder(null);
-      setTab("ORDERS");
-      setFy(orderFy);
-      const createdDate = new Date(`${createOrder.date}T12:00:00`);
-      if (!Number.isNaN(createdDate.getTime())) setSelectedMonth(monthNames[createdDate.getMonth()]);
-      setMsg(`${orderNo} created successfully from website`);
-      await load(true);
-    } catch (e) {
-      setMsg(e.message || "Could not create order");
-    } finally {
-      setCreateOrderLoading(false);
-    }
-  };
+  const openCreateOrder = () => navigate(`/dms/sales-orders?create=1&financialYear=${encodeURIComponent(fy)}`);
+  const openOrderEdit = (order) => navigate(`/dms/sales-orders?edit=${encodeURIComponent(order._id)}&financialYear=${encodeURIComponent(order.financialYear||fy)}`);
 
   const toggleSelected = (id) => setSelected((old) => {
     const next = new Set(old); if (next.has(id)) next.delete(id); else next.add(id); return next;
@@ -636,7 +406,7 @@ export default function OrderControlCenter({ initialTab = "ORDERS" }) {
         <div style={{ display: "flex", alignItems: "center", border: "1px solid #d1d5db", borderRadius: 8, padding: "0 9px", background: "white", minWidth: 220 }}>
           <Search size={14} color="#6b7280" /><input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Order / customer / invoice" style={{ border: 0, outline: 0, padding: "8px 7px", width: "100%", fontSize: 11 }} />
         </div>
-        <ActionButton icon={Plus} tone="good" onClick={openCreateOrder} disabled={createOrderLoading}>Create Order</ActionButton>
+        <ActionButton icon={Plus} tone="good" onClick={openCreateOrder} disabled={loading}>Create Order</ActionButton>
         <ActionButton icon={RefreshCw} tone="soft" onClick={() => load()} disabled={loading}>Refresh</ActionButton>
         {tab === "DISPATCH" ? <span style={{fontSize:11,color:"#0f766e",fontWeight:700}}>Delivery assignment is controlled by the Main Warehouse App</span> : null}
         <ActionButton icon={MapPinned} tone="soft" onClick={() => navigate(`/dms/dispatch?deliveryApp=1&financialYear=${encodeURIComponent(fy)}`)}>Delivery App</ActionButton>
@@ -649,31 +419,29 @@ export default function OrderControlCenter({ initialTab = "ORDERS" }) {
         })}
       </div>
 
-      {tab === "AUDIT" ? <WarehouseClosingReview warehouses={warehouses} /> : <div style={{ overflowX: "auto", border: "1px solid #e5e7eb", borderRadius: 10, background: "white" }}>
+      {<div style={{ overflowX: "auto", border: "1px solid #e5e7eb", borderRadius: 10, background: "white" }}>
         <table style={{ borderCollapse: "collapse", width: "100%", minWidth: 1050, fontSize: 10.5 }}>
           <thead><tr style={{ background: "#f8fafc", color: "#475569" }}>
             {tab === "DISPATCH" ? <th style={{ padding: 9, width: 36 }} /> : null}
-            <th style={{ padding: 9, textAlign: "left" }}>Order</th><th style={{ padding: 9, textAlign: "left" }}>Date / Time</th><th style={{ padding: 9, textAlign: "left" }}>Customer</th><th style={{ padding: 9, textAlign: "right" }}>Amount</th><th style={{ padding: 9, textAlign: "center" }}>Qty O/P/I</th><th style={{ padding: 9, textAlign: "left" }}>Status</th><th style={{ padding: 9, textAlign: "left" }}>Invoice</th><th style={{ padding: 9, textAlign: "left" }}>Next Action</th><th style={{ padding: 9 }} /></tr></thead>
+            <th style={{ padding: 9, textAlign: "left" }}>Date / Time</th><th style={{ padding: 9, textAlign: "left" }}>Customer</th><th style={{ padding: 9, textAlign: "right" }}>Amount</th><th style={{ padding: 9, textAlign: "center" }}>Qty O/P/I</th><th style={{ padding: 9, textAlign: "left" }}>Status</th><th style={{ padding: 9, textAlign: "left" }}>Next Action</th><th style={{ padding: 9 }}>Workflow</th></tr></thead>
           <tbody>
             {filtered.map((o) => (
               <tr key={o._id} style={{ borderTop: "1px solid #f1f5f9" }}>
                 {tab === "DISPATCH" ? <td style={{ padding: 9 }}><input type="checkbox" disabled checked={selected.has(String(o._id))} onChange={() => toggleSelected(String(o._id))} /></td> : null}
-                <td style={{ padding: 9 }}><button type="button" onClick={() => openDetail(o)} style={{ border: 0, background: "transparent", color: "#1d4ed8", fontWeight: 900, cursor: "pointer", padding: 0 }}>{o.orderNo}</button><div style={{ color: "#94a3b8", marginTop: 2 }}>{o.orderChannel || "DMS"}</div></td>
                 <td style={{ padding: 9 }}>{dateTime(o.date || o.createdAt)}</td>
-                <td style={{ padding: 9 }}><b>{o.customerNameSnapshot || "—"}</b></td>
+                <td style={{ padding: 9 }}><button className="tableClickLink" onClick={()=>openOrderEdit(o)}>{o.customerNameSnapshot || "—"}</button><div style={{color:"#64748b",fontSize:10}}>{[...new Set([o.invoice?.invoiceNo,...(o.invoices||[]).map(i=>i.invoiceNo)].filter(Boolean))].join(", ")}</div></td>
                 <td style={{ padding: 9, textAlign: "right", fontWeight: 800 }}>{money(o.grandTotal)}</td>
                 <td style={{ padding: 9, textAlign: "center" }}>{Number(o.orderedQty || 0)} / {Number(o.packedQty || 0)} / {Number(o.invoicedQty || 0)}</td>
                 <td style={{ padding: 9 }}><Pill status={o.workflowStatus} /></td>
-                <td style={{ padding: 9 }}>{o.invoice?.invoiceNo || (o.invoices || []).map((x) => x.invoiceNo).filter(Boolean).join(", ") || "—"}</td>
-                <td style={{ padding: 9 }}>{actionsFor(o)}</td>
+                <td style={{ padding: 9 }}>{tab === "ORDERS" ? <ActionButton tone="warn" onClick={()=>cancelOrder(o)}>Cancel</ActionButton> : actionsFor(o)}</td>
                 <td style={{ padding: 9, textAlign: "right" }}><span style={{ display: "inline-flex", gap: 6, justifyContent: "flex-end", flexWrap: "wrap" }}>
-                  <ActionButton tone="soft" onClick={() => openDetail(o)}>Timeline</ActionButton>
-                  {!['DELIVERED','HANDED_TO_TRANSPORTER','CLOSED','CANCELLED','REJECTED','CANCELLATION_IN_PROCESS'].includes(upper(o.workflowStatus)) ? <ActionButton tone="warn" onClick={() => cancelOrder(o)}>Cancel</ActionButton> : null}
-                  {!['DELIVERED','CLOSED'].includes(upper(o.workflowStatus)) && !invoiceIdFor(o) ? <ActionButton icon={Trash2} tone="warn" onClick={() => deleteOrder(o)}>Delete</ActionButton> : null}
+                  {tab === "ORDERS" ? actionsFor(o) : <ActionButton tone="soft" onClick={() => openDetail(o)}>Timeline</ActionButton>}
+                  {tab !== 'ORDERS' && !['DELIVERED','HANDED_TO_TRANSPORTER','CLOSED','CANCELLED','REJECTED','CANCELLATION_IN_PROCESS'].includes(upper(o.workflowStatus)) ? <ActionButton tone="warn" onClick={() => cancelOrder(o)}>Cancel</ActionButton> : null}
+                  
                 </span></td>
               </tr>
             ))}
-            {!filtered.length ? <tr><td colSpan={10} style={{ padding: 30, textAlign: "center", color: "#94a3b8" }}>{loading ? "Loading…" : "No orders in this queue"}</td></tr> : null}
+            {!filtered.length ? <tr><td colSpan={tab === "DISPATCH" ? 8 : 7} style={{ padding: 30, textAlign: "center", color: "#94a3b8" }}>{loading ? "Loading…" : "No orders in this queue"}</td></tr> : null}
           </tbody>
         </table>
       </div>}
@@ -687,92 +455,23 @@ export default function OrderControlCenter({ initialTab = "ORDERS" }) {
 
       {tab === "RETURNS" && creditNotes.length ? <div style={{ marginTop: 16 }}><b style={{ fontSize: 12 }}>Credit Note Queue</b><div style={{ marginTop: 8, display: "grid", gap: 7 }}>{creditNotes.map((n) => <div key={n._id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, border: "1px solid #e5e7eb", borderRadius: 9, padding: 10 }}><div><b>{n.creditNoteNo}</b><div style={{ fontSize: 10, color: "#64748b" }}>{n.invoiceNo} • {n.customerNameSnapshot} • {money(n.grandTotal)}</div></div>{n.status === "DRAFT" ? <ActionButton icon={CreditCard} tone="good" onClick={() => issueCreditNote(n)}>Issue Credit Note</ActionButton> : <Pill status={n.status} />}</div>)}</div></div> : null}
 
-      {createOrder ? <Modal title="Create Sales Order" onClose={() => !createOrderLoading && setCreateOrder(null)} width={1050}>
-        <div style={{ padding: 10, borderRadius: 9, background: "#eff6ff", border: "1px solid #bfdbfe", color: "#1e3a8a", fontSize: 10, marginBottom: 12 }}>
-          Create the order directly from the website. It will enter the same Order Control workflow used by the future sales app.
-        </div>
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(210px,1fr))", gap: 9 }}>
-          <label style={{ fontSize: 9, fontWeight: 900 }}>ORDER DATE
-            <input type="date" value={createOrder.date} onChange={(e) => setCreateOrderField("date", e.target.value)} style={{ display: "block", width: "100%", marginTop: 4, padding: 8, border: "1px solid #d1d5db", borderRadius: 7 }} />
-          </label>
-          <label style={{ fontSize: 9, fontWeight: 900 }}>CUSTOMER
-            <select value={createOrder.customerGlobalId} onChange={(e) => selectOrderCustomer(e.target.value)} style={{ display: "block", width: "100%", marginTop: 4, padding: 8, border: "1px solid #d1d5db", borderRadius: 7 }}>
-              <option value="">Select Customer</option>
-              {customers.map((c) => <option key={c.globalCustomerId || c._id} value={c.globalCustomerId}>{partyOptionLabel(c)}</option>)}
-            </select>
-          </label>
-          <label style={{ fontSize: 9, fontWeight: 900 }}>WAREHOUSE
-            <select value={createOrder.warehouseId} onChange={(e) => setCreateOrderField("warehouseId", e.target.value)} style={{ display: "block", width: "100%", marginTop: 4, padding: 8, border: "1px solid #d1d5db", borderRadius: 7 }}>
-              <option value="">Select Warehouse</option>
-              {warehouses.map((w) => <option key={w._id} value={w._id}>{w.title || w.reference || "Warehouse"}</option>)}
-            </select>
-          </label>
-        </div>
-
-        <div style={{ marginTop: 14, overflowX: "auto", border: "1px solid #e5e7eb", borderRadius: 9 }}>
-          <table style={{ width: "100%", minWidth: 880, borderCollapse: "collapse", fontSize: 10 }}>
-            <thead><tr style={{ background: "#f8fafc", color: "#475569" }}>
-              <th style={{ padding: 8, textAlign: "left", width: 34 }}>#</th><th style={{ padding: 8, textAlign: "left", minWidth: 260 }}>Product</th><th style={{ padding: 8, textAlign: "right" }}>Qty</th><th style={{ padding: 8, textAlign: "left" }}>Unit</th><th style={{ padding: 8, textAlign: "right" }}>Basic Rate before Grade</th><th style={{ padding: 8, textAlign: "right" }}>Grade Discount %</th><th style={{ padding: 8, textAlign: "right" }}>Disc % (extra)</th><th style={{ padding: 8, textAlign: "right" }}>GST %</th><th style={{ padding: 8, textAlign: "right" }}>Line Total</th><th style={{ padding: 8, width: 42 }} />
-            </tr></thead>
-            <tbody>
-              {createOrder.items.map((row, index) => {
-                const line = orderLine(row);
-                return <tr key={`${index}-${row.productId}`} style={{ borderTop: "1px solid #f1f5f9" }}>
-                  <td style={{ padding: 8 }}>{index + 1}</td>
-                  <td style={{ padding: 8 }}><select value={row.productId} onChange={(e) => selectOrderProduct(index, e.target.value)} style={{ width: "100%", padding: 7, border: "1px solid #d1d5db", borderRadius: 6 }}><option value="">Select Product</option>{products.map((p) => <option key={p._id} value={p._id}>{p.name}{Number(p.currentStock ?? p.openingStock ?? 0) || 0 ? ` • Stock ${Number(p.currentStock ?? p.openingStock ?? 0)}` : ""}</option>)}</select></td>
-                  <td style={{ padding: 8 }}><input type="number" min="0.001" step="any" value={row.qty} onChange={(e) => setCreateOrderItem(index, { qty: e.target.value })} style={{ width: 85, padding: 7, textAlign: "right", border: "1px solid #d1d5db", borderRadius: 6 }} /></td>
-                  <td style={{ padding: 8 }}>{row.unit || "PCS"}</td>
-                  <td style={{ padding: 8 }}><input type="number" min="0" step="any" value={row.rate} onChange={(e) => setCreateOrderItem(index, { rate: e.target.value })} style={{ width: 100, padding: 7, textAlign: "right", border: "1px solid #d1d5db", borderRadius: 6 }} /></td>
-                  <td style={{ padding: 8, textAlign: "right" }}><input readOnly value={row.gradeDiscountPct || 0} title="Taken from the selected customer's grade" style={{ width: 74, padding: 7, textAlign: "right", background: "#f1f5f9", border: "1px solid #d1d5db", borderRadius: 6 }} /></td>
-                  <td style={{ padding: 8 }}><input type="number" min="0" max="100" step="any" value={row.discountPct} onChange={(e) => setCreateOrderItem(index, { discountPct: e.target.value })} style={{ width: 74, padding: 7, textAlign: "right", border: "1px solid #d1d5db", borderRadius: 6 }} /></td>
-                  <td style={{ padding: 8, textAlign: "right" }}>{Number(row.gstRate || 0).toFixed(2)}</td>
-                  <td style={{ padding: 8, textAlign: "right", fontWeight: 900 }}>{money(line.total)}</td>
-                  <td style={{ padding: 8, textAlign: "center" }}><button type="button" disabled={createOrder.items.length <= 1} onClick={() => removeOrderItem(index)} title="Remove row" style={{ border: 0, background: "transparent", color: createOrder.items.length <= 1 ? "#cbd5e1" : "#dc2626", cursor: createOrder.items.length <= 1 ? "not-allowed" : "pointer" }}><Trash2 size={15} /></button></td>
-                </tr>;
-              })}
-            </tbody>
-          </table>
-        </div>
-        <div style={{ marginTop: 8 }}><ActionButton icon={Plus} tone="soft" onClick={addOrderItem}>Add Product</ActionButton></div>
-
-        <label style={{ display: "block", fontSize: 9, fontWeight: 900, marginTop: 12 }}>REMARKS
-          <textarea rows={2} value={createOrder.remarks} onChange={(e) => setCreateOrderField("remarks", e.target.value)} style={{ display: "block", width: "100%", marginTop: 4, padding: 8, border: "1px solid #d1d5db", borderRadius: 7 }} />
-        </label>
-
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(130px,1fr))", gap: 7, marginTop: 12 }}>
-          {[
-            ["TOTAL QTY", createOrderTotals.qty],
-            ["BASIC TOTAL", money(createOrderTotals.basic)],
-            ["DISCOUNT", money(createOrderTotals.discount)],
-            ["TAXABLE", money(createOrderTotals.taxable)],
-            ["GST", money(createOrderTotals.tax)],
-            ["GRAND TOTAL", money(createOrderTotals.total)],
-          ].map(([label, value]) => <div key={label} style={{ border: "1px solid #e5e7eb", background: "#f8fafc", borderRadius: 8, padding: 9 }}><div style={{ fontSize: 8.5, color: "#64748b", fontWeight: 900 }}>{label}</div><div style={{ marginTop: 4, fontSize: 12, fontWeight: 950 }}>{value}</div></div>)}
-        </div>
-
-        <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 14 }}>
-          <ActionButton tone="soft" onClick={() => setCreateOrder(null)} disabled={createOrderLoading}>Cancel</ActionButton>
-          <ActionButton icon={ClipboardCheck} tone="good" onClick={saveCreatedOrder} disabled={createOrderLoading}>{createOrderLoading ? "Creating…" : "Create Order"}</ActionButton>
-        </div>
-      </Modal> : null}
-
       {warehouseRelease ? <Modal title={`Send to Warehouse • ${warehouseRelease.orderNo || warehouseRelease.order?.orderNo || ""}`} onClose={() => setWarehouseRelease(null)} width={900}>
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(160px,1fr))", gap: 8, marginBottom: 12 }}>
           {[
             ["Party Name", warehouseRelease.partyName || "—"],
-            ["Invoice No.", warehouseRelease.invoiceNo || "AUTO ON GENERATE"],
+            ["Order Number", warehouseRelease.orderNo || "—"],
             ["Date", warehouseRelease.date ? new Date(warehouseRelease.date).toLocaleDateString("en-IN") : "—"],
           ].map(([label, value]) => <div key={label} style={{ border: "1px solid #e5e7eb", background: "#f8fafc", borderRadius: 8, padding: 9 }}><div style={{ fontSize: 8.5, color: "#64748b", fontWeight: 900 }}>{label}</div><div style={{ marginTop: 4, fontSize: 12, fontWeight: 900 }}>{value}</div></div>)}
         </div>
-        <div style={{ fontSize: 10, color: "#64748b", marginBottom: 8 }}>Choose the warehouse separately for every product. Different products in the same order may be routed to different warehouses.</div>
+        
         <div style={{ overflowX: "auto", border: "1px solid #e5e7eb", borderRadius: 8 }}>
           <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 720, fontSize: 10 }}>
-            <thead><tr style={{ background: "#f8fafc" }}><th style={{ textAlign: "left", padding: 8 }}>Product</th><th style={{ textAlign: "left", padding: 8 }}>HSN</th><th style={{ textAlign: "right", padding: 8 }}>Qty</th><th style={{ textAlign: "right", padding: 8 }}>Basic Rate</th><th style={{ textAlign: "left", padding: 8 }}>Warehouse</th></tr></thead>
+            <thead><tr style={{ background: "#f8fafc" }}><th style={{ textAlign: "left", padding: 8 }}>Product Name</th><th style={{ textAlign: "left", padding: 8 }}>HSN</th><th style={{ textAlign: "right", padding: 8 }}>Qty</th><th style={{ textAlign: "left", padding: 8 }}>Warehouse</th></tr></thead>
             <tbody>{(warehouseRelease.items || []).map((x, i) => <tr key={`${x.productId}-${i}`} style={{ borderTop: "1px solid #f1f5f9" }}>
               <td style={{ padding: 8, fontWeight: 800 }}>{x.productName}</td>
               <td style={{ padding: 8 }}>{x.productHsn || "—"}</td>
               <td style={{ padding: 8, textAlign: "right" }}>{Number(x.qty || 0)}</td>
-              <td style={{ padding: 8, textAlign: "right" }}>{money(x.basicRate)}</td>
+              
               <td style={{ padding: 8 }}><select value={x.warehouseId || ""} onChange={(e) => setWarehouseRelease((old) => ({ ...old, items: old.items.map((row, index) => index === i ? { ...row, warehouseId: e.target.value } : row) }))} style={{ width: "100%", minWidth: 180, padding: 7, border: "1px solid #d1d5db", borderRadius: 7 }}><option value="">Select Warehouse</option>{(warehouseRelease.warehouses || []).map((w) => <option key={w._id} value={w._id}>{w.name}</option>)}</select></td>
             </tr>)}</tbody>
           </table>

@@ -45,7 +45,7 @@ export default function VoucherEditPage() {
   const [banks, setBanks] = useState([]);
   const [form, setForm] = useState({
     voucherNo: "", date: "", partyGlobalId: "", partyType: "", mode: "CASH",
-    bankAccountId: "", amount: "", reference: "", remarks: "", reason: "",
+    bankAccountId: "", amount: "", reference: "", remarks: "",
   });
   const [partySearch, setPartySearch] = useState("");
   const [busy, setBusy] = useState(false);
@@ -88,7 +88,6 @@ export default function VoucherEditPage() {
           amount: String(voucher.amount ?? ""),
           reference: voucher.reference || "",
           remarks: voucher.remarks || "",
-          reason: "",
         });
       } catch (e) {
         if (active) setError(e.message || "Could not load voucher");
@@ -127,7 +126,6 @@ export default function VoucherEditPage() {
     if (!destinationYear) return setError("Enter a valid transaction date.");
     if (!selectedParty) return setError("Select the exact party from the master list.");
     if (!form.voucherNo.trim()) return setError("Enter a voucher number.");
-    if (!form.reason.trim() || form.reason.trim().length < 5) return setError("Enter the reason for correcting this posted voucher.");
     if (!isCash && !form.bankAccountId) return setError("Select a bank account.");
     if (!Number.isFinite(Number(form.amount)) || Number(form.amount) <= 0) return setError("Enter a valid amount greater than zero.");
 
@@ -153,7 +151,6 @@ export default function VoucherEditPage() {
           amount: Number(form.amount),
           reference: form.reference,
           remarks: form.remarks,
-          reason: form.reason,
         }),
       });
       if (result.balanceWarning) {
@@ -181,7 +178,7 @@ export default function VoucherEditPage() {
         <section className="panel transactionLedgerPanel">
           <div className="financeSafetyNote">
             This correction updates the original voucher and its posted accounting entries together.
-            Original values and your reason are retained in the audit trail. Imported statements,
+            Imported statements,
             contra entries and OTP-controlled receipts must be corrected through their own workflows.
           </div>
           <div className="formGrid compactGrid">
@@ -233,13 +230,10 @@ export default function VoucherEditPage() {
             <label className="wideField">Remarks
               <textarea rows={2} value={form.remarks} onChange={(e) => field("remarks", e.target.value)} />
             </label>
-            <label className="wideField">Reason for correction *
-              <input value={form.reason} onChange={(e) => field("reason", e.target.value)} placeholder="Why is this posted transaction being corrected?" />
-            </label>
           </div>
           <div className="formActions">
             <button type="button" className="btn ghost" onClick={() => navigate(back)}>Cancel</button>
-            <button type="button" className="btn primary" disabled={busy || !destinationYear || !form.voucherNo.trim() || !chosen || Number(form.amount) <= 0 || form.reason.trim().length < 5 || (!isCash && !form.bankAccountId)} onClick={save}>
+            <button type="button" className="btn primary" disabled={busy || !destinationYear || !form.voucherNo.trim() || !chosen || Number(form.amount) <= 0 || (!isCash && !form.bankAccountId)} onClick={save}>
               <Save size={15} /> {busy ? "Saving…" : "Save Correction"}
             </button>
           </div>

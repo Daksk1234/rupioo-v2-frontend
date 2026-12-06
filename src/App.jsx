@@ -1,3 +1,4 @@
+import PerformaAccessProvider from "./components/PerformaAccess.jsx";
 import {productEditorAccess} from "./lib/productNavigation.js";
 import React, { lazy, Suspense } from "react";
 import PageLoading from "./components/PageLoading.jsx";
@@ -5,6 +6,7 @@ import { Navigate, Route, Routes, useParams, useLocation } from "react-router-do
 const LoginPage = lazy(() => import("./pages/LoginPage.jsx"));
 const ForgotPasswordPage = lazy(() => import("./pages/ForgotPasswordPage.jsx"));
 const ResetPasswordPage = lazy(() => import("./pages/ResetPasswordPage.jsx"));
+const PerformaResetPage = lazy(() => import("./pages/PerformaResetPage.jsx"));
 const RegisterSuperadminPage = lazy(() => import("./pages/RegisterSuperadminPage.jsx"));
 const VendorPortalPage = lazy(() => import("./pages/VendorPortalPage.jsx"));
 import AppShell from "./components/AppShell.jsx";
@@ -150,11 +152,13 @@ function StorageSettingsProtected({ master = false }) {
 
 export default function App() {
   return (
-    <Suspense fallback={<PageLoading />}><Routes>
+    <PerformaAccessProvider><Suspense fallback={<PageLoading />}><Routes>
       <Route path="/login" element={<LoginPage />} />
       <Route path="/register" element={<RegisterSuperadminPage />} />
       <Route path="/forgot-password" element={<ForgotPasswordPage />} />
       <Route path="/reset-password" element={<ResetPasswordPage />} />
+      <Route path="/performa-reset" element={<PerformaResetPage />} />
+      <Route path="/challan-reset" element={<PerformaResetPage />} />
       <Route path="/vendor/portal/:token" element={<VendorPortalPage />} />
       <Route path="/no-access" element={token() ? <NoAccessPage /> : <Navigate to="/login" replace />} />
       <Route path="/profile" element={<SuperadminProfileProtected />} />
@@ -187,6 +191,6 @@ export default function App() {
         path="*"
         element={<Navigate to={token() ? homePath() : "/login"} replace />}
       />
-    </Routes></Suspense>
+    </Routes></Suspense></PerformaAccessProvider>
   );
 }

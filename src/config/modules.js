@@ -206,31 +206,6 @@ export const nav = {
   ],
   dms: [
     {
-      group: "Overview",
-      items: [
-        p(
-          "/dms/dashboard",
-          "AI Company Health",
-          LayoutDashboard,
-          "Real-time sales, profit, expenses, targets, stock, customers and AI actions",
-          "dashboard",
-        ),
-        p(
-          "/dms/health",
-          "Company Health",
-          HeartPulse,
-          "Health score, drilldowns and risk/opportunity signals",
-        ),
-        p(
-          "/dms/targets",
-          "Sales Target & Achievement",
-          Target,
-          "Yearly parent target, customer allocation, monthly auto-generation and visits",
-          "target",
-        ),
-      ],
-    },
-    {
       group: "CRM & Parties",
       items: [
         p(
@@ -279,6 +254,13 @@ export const nav = {
     {
       group: "Sales",
       items: [
+        p(
+          "/dms/targets",
+          "Sales Target & Achievement",
+          Target,
+          "Yearly parent target, customer allocation, monthly auto-generation and visits",
+          "target",
+        ),
         p('/dms/promotional-activities','Promotional Activities',Activity,'Activities, reward setup and customer achievement','promotional-activities'),
         p(
           "/dms/quotation",
@@ -422,19 +404,6 @@ export const nav = {
           "price-list",
         ),
         p(
-          "/dms/price-management",
-          "Price Management",
-          BadgeIndianRupee,
-          "Dynamic minimum margin and red/blue/green profit bands",
-          "pricing",
-        ),
-        p(
-          "/dms/stock",
-          "Current Stock",
-          Boxes,
-          "Real-time stock and valuation",
-        ),
-        p(
           "/dms/warehouses",
           "Warehouses",
           Warehouse,
@@ -445,18 +414,6 @@ export const nav = {
           "Stock Transfer",
           Network,
           "Warehouse transfers",
-        ),
-        p(
-          "/dms/closing-stock",
-          "Closing Stock",
-          ClipboardList,
-          "FY closing and opening stock carry-forward",
-        ),
-        p(
-          "/dms/stock-ageing",
-          "Stock Ageing",
-          Clock3,
-          "Slow/dead stock and ageing",
         ),
       ],
     },
@@ -517,13 +474,6 @@ export const nav = {
           "department-role-assignment",
         ),
         p(
-          "/dms/users",
-          "Users & Pincode Assignment",
-          UserRoundCog,
-          "Create users and manage pincode-based customer/lead assignment",
-          "users",
-        ),
-        p(
           "/dms/sales-pincode-allotment",
           "Sales Pincode Allotment",
           MapPinned,
@@ -544,32 +494,6 @@ export const nav = {
           "Admin/Accounts approval inbox for new customers and credit terms",
           "customer-approvals",
         ),
-        p(
-          "/dms/company-settings",
-          "Company & Stakeholders",
-          Building2,
-          "Legal constitution, proprietor/partners/directors and generated accounting ledgers",
-          "company-settings",
-        ),
-      ],
-    },
-    {
-      group: "AI & Forms",
-      items: [
-        p(
-          "/dms/scan-forms",
-          "AI Scan & QR Forms",
-          ScanLine,
-          "Print QR-coded forms and use AI Scan & Fill across DMS",
-          "scan-forms",
-        ),
-        p(
-          "/dms/legacy-migration",
-          "Previous DMS → V2",
-          Database,
-          "Upload Previous DMS database exports and preserve old IDs",
-          "legacy-migration",
-        ),
       ],
     },
     {
@@ -581,12 +505,6 @@ export const nav = {
           BrainCircuit,
           "Multi-bank personal/HUF books, AI classification, live Trading/P&L/Balance Sheet, 3-year migration and ITR readiness",
           "family-ai",
-        ),
-        p(
-          "/dms/settings",
-          "DMS Settings",
-          Settings,
-          "Company-specific DMS settings",
         ),
       ],
     },
@@ -836,6 +754,110 @@ const hiddenDmsPages = [
   p("/dms/gstr9", "GSTR-9", FileText, "Annual reconciliation and return support"),
 ].map((item) => ({ ...item, app: "dms", group: "Reports" }));
 
+// Removed from the DMS navigation only. Keep protected routes available to
+// existing links, workflows and the configured login landing page.
+const unlistedDmsPages = [
+  {
+    group: "Overview",
+    items: [
+      p(
+        "/dms/dashboard",
+        "AI Company Health",
+        LayoutDashboard,
+        "Real-time sales, profit, expenses, targets, stock, customers and AI actions",
+        "dashboard",
+      ),
+      p(
+        "/dms/health",
+        "Company Health",
+        HeartPulse,
+        "Health score, drilldowns and risk/opportunity signals",
+      ),
+    ],
+  },
+  {
+    group: "Products & Stock",
+    items: [
+      p(
+        "/dms/price-management",
+        "Price Management",
+        BadgeIndianRupee,
+        "Dynamic minimum margin and red/blue/green profit bands",
+        "pricing",
+      ),
+      p(
+        "/dms/stock",
+        "Current Stock",
+        Boxes,
+        "Real-time stock and valuation",
+      ),
+      p(
+        "/dms/closing-stock",
+        "Closing Stock",
+        ClipboardList,
+        "FY closing and opening stock carry-forward",
+      ),
+      p(
+        "/dms/stock-ageing",
+        "Stock Ageing",
+        Clock3,
+        "Slow/dead stock and ageing",
+      ),
+    ],
+  },
+  {
+    group: "Administration",
+    items: [
+      p(
+        "/dms/users",
+        "Users & Pincode Assignment",
+        UserRoundCog,
+        "Create users and manage pincode-based customer/lead assignment",
+        "users",
+      ),
+      p(
+        "/dms/company-settings",
+        "Company & Stakeholders",
+        Building2,
+        "Legal constitution, proprietor/partners/directors and generated accounting ledgers",
+        "company-settings",
+      ),
+    ],
+  },
+  {
+    group: "AI & Forms",
+    items: [
+      p(
+        "/dms/scan-forms",
+        "AI Scan & QR Forms",
+        ScanLine,
+        "Print QR-coded forms and use AI Scan & Fill across DMS",
+        "scan-forms",
+      ),
+      p(
+        "/dms/legacy-migration",
+        "Previous DMS → V2",
+        Database,
+        "Upload Previous DMS database exports and preserve old IDs",
+        "legacy-migration",
+      ),
+    ],
+  },
+  {
+    group: "Other",
+    items: [
+      p(
+        "/dms/settings",
+        "DMS Settings",
+        Settings,
+        "Company-specific DMS settings",
+      ),
+    ],
+  },
+].flatMap(({ group, items }) =>
+  items.map((item) => ({ ...item, app: "dms", group, navHidden: true })),
+);
+
 // Only MASTER and DMS are routed. HR/Production source definitions above are
 // intentionally dormant/commented-out at the routing layer.
 const enabledRouteApps = ["master", "dms"];
@@ -846,6 +868,7 @@ export const allPages = [
     ),
   ),
   ...hiddenDmsPages,
+  ...unlistedDmsPages,
 ];
 export const pageByPath = Object.fromEntries(
   allPages.map((page) => [page.path, page]),

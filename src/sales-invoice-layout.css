@@ -99,3 +99,6 @@
 .salesInvoiceFullWidth .invoiceChargeItems {display:flex;flex-wrap:wrap;flex:1 1 100%;gap:6px}
 .salesInvoiceFullWidth .invoiceChargeItems>span {display:inline-flex;align-items:center;gap:8px;padding:3px 6px;border:1px solid #dfe3eb;border-radius:6px;background:#fff;font-size:11px}
 .salesInvoiceFullWidth .invoiceChargeItems button {display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0}
+
+.salesInvoiceLayout .salesInvoiceFullWidth [data-invoice-field="monthlyTargetPct"] { --si-field-width: var(--si-monthlyTargetPct, 140px); }
+.salesInvoiceLayout .salesInvoiceFullWidth [data-invoice-field="monthlyDiscountAmount"] { --si-field-width: var(--si-monthlyDiscountAmount, 140px); }

@@ -77,7 +77,7 @@ export function ensureHashRoute() {
   const search = window.location.search || "";
   if (!isAppRoutePath(path)) return false;
 
-  window.location.replace(`${window.location.origin}/#${path}${search}`);
+  window.history.replaceState(window.history.state, "", `/#${path}${search}`);
   return true;
 }
 

@@ -17,8 +17,7 @@ import {
   FileText,
   ImagePlus,
 } from "lucide-react";
-import PageHeader from "../components/PageHeader.jsx";
-import ProductSubcategoryGroups,{ProductSubcategoryControls} from '../components/ProductSubcategoryGroups.jsx';
+import ProductSubcategoryGroups from '../components/ProductSubcategoryGroups.jsx';
 import {groupProductsBySubcategory,loadProductListRows} from '../lib/productSubcategories.js';
 import StatusBadge from "../components/StatusBadge.jsx";
 import EditMasterLink from "../components/EditMasterLink.jsx";
@@ -33,7 +32,7 @@ import { api, apiBlob, getUser } from "../lib/api.js";
 import {currentFinancialYear,financialYearOptions} from "../lib/financialYear.js";
 import { isAdminUser } from "../lib/adminVisibility.js";
 
-const PRODUCT_LAYOUT_GROUPS=[{title:"Product fields",unit:"px",min:100,max:1200,fields:[["category", "1. Category"], ["subCategory", "2. Sub Category"], ["warehouseId", "3. Warehouse"], ["name", "4. Product Name"], ["sku", "SKU"], ["barcode", "Barcode / GTIN"], ["status", "Status"], ["basicUnit", "Basic Unit"], ["packingUnit", "Packing Unit"], ["qtyInBag", "Quantity in Bag / Pack"], ["minStockAlert", "Min Stock Alert"], ["purchaseEnabled", "Auto Purchase Trigger"], ["purchaseTrendOverride", "Trend Override"], ["purchaseTargetStock", "Target / Full Stock"], ["purchaseLeadDays", "Supplier Lead Time (Days)"], ["purchaseSafetyDays", "Safety Stock Days"], ["purchaseMoq", "MOQ"], ["purchaseOrderMultiple", "Order Multiple"], ["hsnCode", "HSN / SAC"], ["hsnDescription", "HSN Description"], ["gstRate", "GST Rate %"], ["openingStock", "Opening Stock"], ["currentStock", "Current Stock"], ["openingRate", "Opening Rate"], ["stockOpeningYear", "Financial Year for Stock Opening"], ["fyOpeningQuantity", "FY Opening Quantity"], ["fyOpeningRate", "FY Opening Rate"], ["lastPurchasePrice", "Last Purchase Price"], ["averagePurchasePrice", "Average Purchase Price"], ["landedCost", "Landed Cost"], ["mrp", "MRP"], ["salePrice", "Default Sale Price"], ["minimumProfitPct", "Minimum Profit %"]]}];
+const PRODUCT_LAYOUT_GROUPS=[{title:"Product fields",unit:"px",min:100,max:1200,fields:[["category", "1. Category"], ["subCategory", "2. Sub Category"], ["warehouseId", "3. Warehouse"], ["name", "4. Product Name"], ["sku", "SKU"], ["barcode", "Barcode / GTIN"], ["status", "Status"], ["basicUnit", "Basic Unit"], ["packingUnit", "Packing Unit"], ["qtyInBag", "Quantity in Bag / Pack"], ["minStockAlert", "Min Stock Alert"], ["hsnCode", "HSN / SAC"], ["hsnDescription", "HSN Description"], ["gstRate", "GST Rate %"], ["openingStock", "Opening Stock"], ["currentStock", "Current Stock"], ["openingRate", "Opening Rate"], ["stockOpeningYear", "Financial Year for Stock Opening"], ["fyOpeningQuantity", "FY Opening Quantity"], ["fyOpeningRate", "FY Opening Rate"], ["lastPurchasePrice", "Last Purchase Price"], ["averagePurchasePrice", "Average Purchase Price"], ["landedCost", "Landed Cost"], ["mrp", "MRP"], ["salePrice", "Default Sale Price"], ["minimumProfitPct", "Minimum Profit %"]]}];
 
 const blank = {
   sku: "",
@@ -150,21 +149,22 @@ const bulkFields = [
 ];
 
 const uploadQuickFields = [
-  { key: "sku", label: "SKU", example: "CUTLERY-SPOON-BIO-SPOON-160MM" },
   { key: "name", label: "Product Name", example: "Bio Spoon 160mm" },
   { key: "category", label: "Category", example: "Cutlery" },
-  { key: "subCategory", label: "Sub Category", example: "Spoon" },
+  { key: "subCategory", label: "Sub Cat", example: "Spoon" },
   { key: "warehouseId", label: "Warehouse", example: "Main Warehouse" },
-  { key: "hsnCode", label: "HSN / SAC", example: "39241090" },
-  { key: "gstRate", label: "GST %", type: "number", example: "18" },
+  { key: "hsnCode", label: "HSN", example: "39241090" },
+  { key: "gstRate", label: "GST%", type: "number", example: "18" },
   { key: "basicUnit", label: "Basic Unit", example: "PCS" },
   { key: "packingUnit", label: "Packing Unit", example: "BAG" },
-  { key: "qtyInBag", label: "Qty In Bag", type: "number", example: "100" },
+  { key: "qtyInBag", label: "Qty in Bag", type: "number", example: "100" },
   { key: "openingStock", label: "Opening Stock", type: "number", example: "1000" },
   { key: "openingRate", label: "Opening Rate", type: "number", example: "1.20" },
   { key: "mrp", label: "MRP", type: "number", example: "2.00" },
   { key: "salePrice", label: "Sale Price", type: "number", example: "1.80" },
   { key: "status", label: "Status", example: "ACTIVE" },
+  { key: "minStockAlert", label: "Min Stock Alert", type:"number", example:"500" },
+  { key: "minimumProfitPct", label: "Minimum Profit%", type:"number", example:"3" },
 ];
 
 const csvEsc = (value) => `"${String(value ?? "").replaceAll('"', '""')}"`;
@@ -180,7 +180,7 @@ const saveCsvFile = (content, fileName) => {
 const normalizedHsn = (value) =>
   String(value || "")
     .replace(/[^0-9A-Za-z]/g, "")
-    .toUpperCase();
+    .toUpperCase().replace(/^0+(?=\d)/, "");
 
 const EAN_L = ["0001101","0011001","0010011","0111101","0100011","0110001","0101111","0111011","0110111","0001011"];
 const EAN_G = ["0100111","0110011","0011011","0100001","0011101","0111001","0000101","0010001","0001001","0010111"];
@@ -338,7 +338,7 @@ function ProductMediaCard({ item, onRemove, disabled = false }) {
 export default function ProductPage() {
   const navigate=useNavigate(),location=useLocation(),routeParams=useParams();
   const routeCreate=location.pathname.endsWith("/products/create"),routeEditId=routeParams.productId||"";
-  const closeEditor=()=>{setShow(false);if(routeCreate||routeEditId)navigate("/dms/products");};
+  const closeEditor=()=>{if(bulkEditIndex!==null){setBulkEditIndex(null);setShow(false);setMsg("");return;}setShow(false);if(routeCreate||routeEditId)navigate("/dms/products");};
   const admin = isAdminUser();
   const [rows, setRows] = useState([]);
   const [q, setQ] = useState("");
@@ -368,6 +368,7 @@ export default function ProductPage() {
   const [productMediaBusy, setProductMediaBusy] = useState(false);
   const [productListDownloading, setProductListDownloading] = useState(false);
 
+  const [bulkEditIndex,setBulkEditIndex]=useState(null);
   const [bulkReviewOpen, setBulkReviewOpen] = useState(false);
   const [bulkStep, setBulkStep] = useState(1);
   const [bulkRows, setBulkRows] = useState([]);
@@ -376,7 +377,6 @@ export default function ProductPage() {
   const [bulkSummary, setBulkSummary] = useState(null);
   const [bulkApplyField, setBulkApplyField] = useState("");
   const [bulkApplyValue, setBulkApplyValue] = useState("");
-  const [expandedBulkRows, setExpandedBulkRows] = useState([]);
 
   const hsnLookupSeq = useRef(0);
   const bulkUploadInput = useRef(null);
@@ -413,7 +413,7 @@ export default function ProductPage() {
       anchor.click();
       anchor.remove();
       setTimeout(() => URL.revokeObjectURL(url), 0);
-      setMsg("Product data downloaded to Excel with all stored fields available to your account, including nested fields.");
+      setMsg("Product list downloaded.");
     } catch (error) {
       setMsg(error.message || "Unable to download product list");
     } finally {
@@ -421,11 +421,12 @@ export default function ProductPage() {
     }
   };
 
+  const allMasterRows=async(path)=>{let result=[],page=1,pages=1;do{const response=await api(`${path}${path.includes("?")?"&":"?"}limit=200&page=${page}`);result.push(...(Array.isArray(response)?response:response.items||[]));pages=response.meta?.pages||1;page++;}while(page<=pages);return {items:result};};
   const loadMasters = () =>
     Promise.all([
-      api("/catalog/units?limit=200&status=ACTIVE"),
-      api("/catalog/categories?limit=200"),
-      api("/modules/dms/warehouses?status=ACTIVE&limit=200").catch(() => ({ items: [] })),
+      allMasterRows("/catalog/units?status=ACTIVE"),
+      allMasterRows("/catalog/categories"),
+      allMasterRows("/modules/dms/warehouses?status=ACTIVE").catch(() => ({ items: [] })),
     ])
       .then(([unitData, categoryData, warehouseData]) => {
         setUnits(unitData.items || []);
@@ -444,7 +445,7 @@ export default function ProductPage() {
   const currentCategory = useMemo(
     () =>
       categories.find(
-        (item) => item.name === form.category || item.code === form.category,
+        (item) => item.name === form.category,
       ),
     [categories, form.category],
   );
@@ -710,9 +711,7 @@ export default function ProductPage() {
     try {
       if (!String(form.category||"").trim() || !String(form.subCategory||"").trim()) throw new Error("Category and Sub Category are required");
       if (!form.warehouseId) throw new Error("Warehouse is required for Product");
-      if (form.hsnCode && !form.hsnDescription) {
-        throw new Error("Enter a valid HSN/SAC available in MASTER");
-      }
+
 
       const body = {
         ...form,
@@ -727,20 +726,11 @@ export default function ProductPage() {
         salePrice: Number(form.salePrice || form.mrp || 0),
         gstRate: Number(form.gstRate || 0),
         minStockAlert: Number(form.minStockAlert || 0),
-        purchaseAutomation: {
-          ...blank.purchaseAutomation,
-          ...(form.purchaseAutomation || {}),
-          enabled: form.purchaseAutomation?.enabled !== false,
-          trendOverride: form.purchaseAutomation?.trendOverride || "AUTO",
-          targetStock: Number(form.purchaseAutomation?.targetStock || 0),
-          safetyDays: Number(form.purchaseAutomation?.safetyDays ?? 7),
-          leadDays: Number(form.purchaseAutomation?.leadDays ?? 7),
-          moq: Math.max(1, Number(form.purchaseAutomation?.moq || 1)),
-          orderMultiple: Math.max(1, Number(form.purchaseAutomation?.orderMultiple || 1)),
-        },
         ...(admin ? { minimumProfitPct: Number(form.minimumProfitPct || 0) } : {}),
       };
 
+      delete body.purchaseAutomation;
+      if(bulkEditIndex!==null){setBulkRows(current=>current.map((row,index)=>index===bulkEditIndex?{...row,...body,error:"",_issues:[]}:row));closeEditor();return;}
       const wasEditing = Boolean(edit);
       const saved = await api(edit ? `/products/${edit._id}` : "/products", {
         method: edit ? "PUT" : "POST",
@@ -834,19 +824,11 @@ export default function ProductPage() {
     setBulkSummary(null);
     setBulkApplyField("");
     setBulkApplyValue("");
-    setExpandedBulkRows([]);
     if (bulkUploadInput.current) bulkUploadInput.current.value = "";
   };
 
   const downloadProductTemplate = () => {
-    const fields = [
-      ...uploadQuickFields,
-      { key: "averagePurchasePrice", label: "Average Purchase Price", example: "1.20" },
-      { key: "landedCost", label: "Landed Cost", example: "1.30" },
-      { key: "minStockAlert", label: "Min Stock Alert", example: "500" },
-      ...(admin ? [{ key: "minimumProfitPct", label: "Minimum Profit %", example: "3" }] : []),
-      { key: "barcode", label: "Barcode / GTIN", example: "8901234567890" },
-    ];
+    const fields = uploadQuickFields;
     const header = fields.map((field) => csvEsc(field.label)).join(",");
     const sample = fields.map((field) => csvEsc(field.example || "")).join(",");
     saveCsvFile(`${header}\n${sample}\n`, "dms-products-two-stage-template.csv");
@@ -861,18 +843,19 @@ export default function ProductPage() {
       const fd = new FormData();
       fd.append("file", file);
       const data = await api("/products/bulk-preview", { method: "POST", body: fd });
+      const unitCode=value=>units.find(u=>[u.code,u.name,u.uqc].some(x=>x&&String(x).trim().toLowerCase()===String(value||"").trim().toLowerCase()))?.code||value;
       const incoming = (data.rows || []).map((row, index) => ({
         ...blank,
         ...row,
         _clientKey: `${row._uploadRow || index + 2}-${Date.now()}-${index}`,
-        basicUnit: row.basicUnit || "PCS",
+        basicUnit: unitCode(row.basicUnit)||"PCS",
+        packingUnit: unitCode(row.packingUnit)||"",
         qtyInBag: row.qtyInBag ?? 1,
         minimumProfitPct: row.minimumProfitPct ?? 3,
         status: row.status || "ACTIVE",
       }));
       setBulkRows(incoming);
       setBulkStep(1);
-      setExpandedBulkRows(incoming[0]?._clientKey ? [incoming[0]._clientKey] : []);
       setBulkReviewOpen(true);
     } catch (error) {
       setBulkError(error.message || "Unable to preview product file");
@@ -907,12 +890,6 @@ export default function ProductPage() {
     setBulkRows((current) => current.filter((_, rowIndex) => rowIndex !== index));
   };
 
-  const toggleBulkRow = (key) => {
-    setExpandedBulkRows((current) =>
-      current.includes(key) ? current.filter((value) => value !== key) : [...current, key],
-    );
-  };
-
   const applyBulkValueToAll = () => {
     if (!bulkApplyField) return;
     const numericKeys = new Set([
@@ -922,66 +899,7 @@ export default function ProductPage() {
     const nextValue = numericKeys.has(bulkApplyField) && bulkApplyValue !== ""
       ? Number(bulkApplyValue)
       : bulkApplyValue;
-    setBulkRows((current) => current.map((row) => ({ ...row, [bulkApplyField]: nextValue, error: "" })));
-  };
-
-  const verifyBulkHsn = async (index) => {
-    const row = bulkRows[index];
-    const code = normalizedHsn(row?.hsnCode);
-    if (!code) {
-      updateBulkRow(index, "hsnDescription", "");
-      return;
-    }
-    setBulkBusy(true);
-    setBulkError("");
-    try {
-      const hsn = await api(`/reference/hsn/${encodeURIComponent(code)}`);
-      setBulkRows((current) => current.map((item, rowIndex) => rowIndex === index ? {
-        ...item,
-        hsnCode: normalizedHsn(hsn?.code || code),
-        hsnDescription: String(hsn?.description || ""),
-        gstRate: Number(hsn?.gstRate || 0),
-        error: "",
-      } : item));
-    } catch (error) {
-      setBulkRows((current) => current.map((item, rowIndex) => rowIndex === index ? {
-        ...item,
-        hsnDescription: "",
-        error: error.message || "HSN/SAC not found in MASTER",
-      } : item));
-    } finally {
-      setBulkBusy(false);
-    }
-  };
-
-  const generateBulkIdentifiers = async (index) => {
-    const row = bulkRows[index];
-    if (!String(row?.name || "").trim()) {
-      setBulkError("Enter Product Name before generating SKU / Barcode");
-      return;
-    }
-    setBulkBusy(true);
-    setBulkError("");
-    try {
-      const params = new URLSearchParams({
-        name: row.name || "",
-        category: row.category || "",
-        subCategory: row.subCategory || "",
-        hsnCode: row.hsnCode || "",
-      });
-      const result = await api(`/products/suggest-identifiers?${params.toString()}`);
-      setBulkRows((current) => current.map((item, rowIndex) => rowIndex === index ? {
-        ...item,
-        sku: result?.sku || item.sku,
-        barcode: result?.barcode || item.barcode,
-        barcodeSource: result?.barcodeSource || item.barcodeSource,
-        error: "",
-      } : item));
-    } catch (error) {
-      setBulkError(error.message || "Unable to generate product identifiers");
-    } finally {
-      setBulkBusy(false);
-    }
+    setBulkRows((current) => current.map((row) => ({ ...row, [bulkApplyField]: bulkApplyField==="hsnCode"?normalizedHsn(nextValue):nextValue, ...(bulkApplyField==="hsnCode"?{hsnDescription:""}:{}), ...(bulkApplyField==="openingStock"?{currentStock:Number(nextValue||0)}:{}), error: "" })));
   };
 
   const commitBulkProducts = async () => {
@@ -1005,7 +923,6 @@ export default function ProductPage() {
         }));
         setBulkRows(rejected);
         setBulkStep(2);
-        setExpandedBulkRows(rejected.map((row) => row._clientKey));
         setBulkError(`${data.rejectedRows.length} product(s) still need correction. Successfully imported products were saved.`);
       } else {
         setMsg(`${data.inserted || 0} inserted • ${data.updated || 0} updated${data.unchanged ? ` • ${data.unchanged} unchanged` : ""}`);
@@ -1019,7 +936,7 @@ export default function ProductPage() {
   };
 
   const productEditor=(<FormLayout formId="product" title="Product" groups={PRODUCT_LAYOUT_GROUPS} className="productFormLayout">
-    <section className="productStudio">
+    <section className={`productStudio${bulkEditIndex!==null?" bulkProductEditor":""}`}>
       <header className="productStudioHeader"><div><span className="productEyebrow">PRODUCT MASTER</span><h1>{edit||routeEditId?"Edit product":"Create product"}</h1></div><div className="productStudioHeaderActions"><ScanAndFill documentType="PRODUCT" targetPath="/dms/products" onApply={applyProductScan}/><button className="btn ghost" type="button" onClick={closeEditor}>Back to products</button></div></header>
       <FormLayoutControls/>
       {msg&&<div className="resultBanner" role="status">{msg}</div>}
@@ -1039,6 +956,7 @@ export default function ProductPage() {
                     }
                   >
                     <option value="">Select Category</option>
+                    {form.category&&!categories.some(c=>c.name===form.category)&&<option value={form.category}>{form.category}</option>}
                     {categories
                       .filter((category) => category.status !== "INACTIVE")
                       .map((category) => (
@@ -1051,7 +969,7 @@ export default function ProductPage() {
                     to="/dms/product-categories"
                     label="Create"
                     resource="category"
-                    selectedValue={categories.find((category) => category.name === form.category || category.code === form.category)?._id || ""}
+                    selectedValue={categories.find((category) => category.name === form.category)?._id || ""}
                     onReturn={loadMasters}
                   />
                 </div>
@@ -1063,6 +981,7 @@ export default function ProductPage() {
                     onChange={(event) => setField("subCategory", event.target.value)}
                   >
                     <option value="">Select Sub Category</option>
+                    {form.subCategory&&!(currentCategory?.subcategories||[]).some(c=>c.name===form.subCategory)&&<option value={form.subCategory}>{form.subCategory}</option>}
                     {(currentCategory?.subcategories || [])
                       .filter((subCategory) => subCategory.status !== "INACTIVE")
                       .map((subCategory, index) => (
@@ -1167,10 +1086,11 @@ export default function ProductPage() {
                     value={form.basicUnit}
                     onChange={(event) => setField("basicUnit", event.target.value)}
                   >
-                    <option value="PCS">PCS</option>
+                    {!units.some(u=>u.code==="PCS")&&<option value="PCS">PCS</option>}
+                    {form.basicUnit&&form.basicUnit!=="PCS"&&!units.some(u=>u.code===form.basicUnit)&&<option value={form.basicUnit}>{form.basicUnit}</option>}
                     {units.map((unit) => (
                       <option key={unit._id} value={unit.code}>
-                        {unit.code} — {unit.name}
+                        {unit.name || unit.code}
                       </option>
                     ))}
                   </select>
@@ -1192,6 +1112,7 @@ export default function ProductPage() {
                     onChange={(event) => setField("packingUnit", event.target.value)}
                   >
                     <option value="">None</option>
+                    {form.packingUnit&&!units.some(u=>u.code===form.packingUnit)&&<option value={form.packingUnit}>{form.packingUnit}</option>}
                     {units.map((unit) => (
                       <option key={unit._id} value={unit.code}>
                         {unit.name || unit.code}
@@ -1229,97 +1150,7 @@ export default function ProductPage() {
               </label>
             </div>
 
-            </section><section className="productStage" id="product-stage-3"><div className="sectionLabel">3. Purchase AI Automation</div>
-            <div className="formGrid">
-              <label data-invoice-field="purchaseEnabled">
-                Auto Purchase Trigger
-                <select
-                  value={form.purchaseAutomation?.enabled === false ? "OFF" : "ON"}
-                  onChange={(event) =>
-                    setForm((current) => ({
-                      ...current,
-                      purchaseAutomation: {
-                        ...blank.purchaseAutomation,
-                        ...(current.purchaseAutomation || {}),
-                        enabled: event.target.value === "ON",
-                      },
-                    }))
-                  }
-                >
-                  <option value="ON">Enabled</option>
-                  <option value="OFF">Disabled</option>
-                </select>
-                
-              </label>
-              <label data-invoice-field="purchaseTrendOverride">
-                Trend Override
-                <select
-                  value={form.purchaseAutomation?.trendOverride || "AUTO"}
-                  onChange={(event) =>
-                    setForm((current) => ({
-                      ...current,
-                      purchaseAutomation: {
-                        ...blank.purchaseAutomation,
-                        ...(current.purchaseAutomation || {}),
-                        trendOverride: event.target.value,
-                      },
-                    }))
-                  }
-                >
-                  <option value="AUTO">AI Auto</option>
-                  <option value="HIGH">High — Trigger at 30%</option>
-                  <option value="MEDIUM">Medium — Trigger at 10%</option>
-                  <option value="LOW">Low — Trigger at 5%</option>
-                </select>
-                
-              </label>
-              <label data-invoice-field="purchaseTargetStock">
-                Target / Full Stock
-                <input
-                  type="number"
-                  min="0"
-                  value={form.purchaseAutomation?.targetStock ?? 0}
-                  onChange={(event) =>
-                    setForm((current) => ({
-                      ...current,
-                      purchaseAutomation: { ...blank.purchaseAutomation, ...(current.purchaseAutomation || {}), targetStock: Number(event.target.value) },
-                    }))
-                  }
-                />
-                
-              </label>
-              <label data-invoice-field="purchaseLeadDays">
-                Supplier Lead Time (Days)
-                <input
-                  type="number" min="1" value={form.purchaseAutomation?.leadDays ?? 7}
-                  onChange={(event) => setForm((current) => ({ ...current, purchaseAutomation: { ...blank.purchaseAutomation, ...(current.purchaseAutomation || {}), leadDays: Number(event.target.value) } }))}
-                />
-              </label>
-              <label data-invoice-field="purchaseSafetyDays">
-                Safety Stock Days
-                <input
-                  type="number" min="0" value={form.purchaseAutomation?.safetyDays ?? 7}
-                  onChange={(event) => setForm((current) => ({ ...current, purchaseAutomation: { ...blank.purchaseAutomation, ...(current.purchaseAutomation || {}), safetyDays: Number(event.target.value) } }))}
-                />
-              </label>
-              <label data-invoice-field="purchaseMoq">
-                MOQ
-                <input
-                  type="number" min="1" value={form.purchaseAutomation?.moq ?? 1}
-                  onChange={(event) => setForm((current) => ({ ...current, purchaseAutomation: { ...blank.purchaseAutomation, ...(current.purchaseAutomation || {}), moq: Number(event.target.value) } }))}
-                />
-              </label>
-              <label data-invoice-field="purchaseOrderMultiple">
-                Order Multiple
-                <input
-                  type="number" min="1" value={form.purchaseAutomation?.orderMultiple ?? 1}
-                  onChange={(event) => setForm((current) => ({ ...current, purchaseAutomation: { ...blank.purchaseAutomation, ...(current.purchaseAutomation || {}), orderMultiple: Number(event.target.value) } }))}
-                />
-                
-              </label>
-            </div>
-
-            </section><section className="productStage" id="product-stage-4"><div className="sectionLabel">4. Tax</div>
+            </section><section className="productStage" id="product-stage-4"><div className="sectionLabel">3. Tax</div>
             <div className="formGrid">
               <label data-invoice-field="hsnCode" className="hsnSmartField">
                 HSN / SAC
@@ -1377,7 +1208,7 @@ export default function ProductPage() {
               </label>
             </div>
 
-            </section><section className="productStage" id="product-stage-5"><div className="sectionLabel">5. Stock & Purchase Cost</div>
+            </section><section className="productStage" id="product-stage-5"><div className="sectionLabel">4. Stock & Purchase Cost</div>
             <div className="formGrid">
               <label data-invoice-field="openingStock">
                 Opening Stock
@@ -1476,7 +1307,7 @@ export default function ProductPage() {
               </label>
             </div>
 
-            </section><section className="productStage" id="product-stage-6"><div className="sectionLabel">6. {admin ? "Selling & Profit" : "Selling"}</div>
+            </section><section className="productStage" id="product-stage-6"><div className="sectionLabel">5. {admin ? "Selling & Profit" : "Selling"}</div>
             <div className="formGrid">
               <label data-invoice-field="mrp">
                 MRP
@@ -1508,7 +1339,7 @@ export default function ProductPage() {
               </label>}
             </div>
 
-            </section><section className="productStage" id="product-stage-7"><div className="sectionLabel">7. Product Images / Files</div>
+            </section><section className="productStage" id="product-stage-7"><div className="sectionLabel">6. Product Images / Files</div>
             <div
               style={{
                 border: "1px solid var(--border,#e5e7eb)",
@@ -1595,17 +1426,16 @@ export default function ProductPage() {
                   className="btn primary"
                   disabled={
                     productMediaBusy ||
-                    !form.sku ||
+                    (!form.sku && bulkEditIndex===null) ||
                     !form.name ||
                     !form.category ||
                     !form.subCategory ||
                     !form.basicUnit ||
-                    !form.warehouseId ||
-                    (form.hsnCode && !form.hsnDescription)
+                    !form.warehouseId
                   }
                   onClick={save}
                 >
-                  {productMediaBusy ? "Uploading..." : edit ? "Update Product" : "Save Product"}
+                  {bulkEditIndex!==null?"Save Review":productMediaBusy ? "Uploading..." : edit ? "Update Product" : "Save Product"}
                 </button>
               </div>
             </div>
@@ -1615,58 +1445,15 @@ export default function ProductPage() {
 
   return (
     <>
-      <PageHeader
-        title="Products"
-        onAdd={() => open(null)}
-        addLabel="Create Product"
-      />
-
       {msg && <div className="resultBanner good">{msg}</div>}
-
-      <div className="bulkActionBar" style={{ marginBottom: 10 }}>
-        <div className="bulkActionLeft">
-          <strong>Product Bulk Upload</strong>
-          <span className="tableSubText">2-step review: quick grid → full expandable product forms → final import</span>
-        </div>
-        <div className="bulkActionRight">
-          <button className="btn ghost" type="button" onClick={downloadProductTemplate}>
-            <Download size={15} /> Template
-          </button>
-          <button className="btn ghost" type="button" disabled={bulkBusy} onClick={() => bulkUploadInput.current?.click()}>
-            <Upload size={15} /> {bulkBusy ? "Reading..." : "Bulk Upload — Review First"}
-          </button>
-          <input
-            ref={bulkUploadInput}
-            hidden
-            type="file"
-            accept=".xlsx,.xls,.csv"
-            onChange={(event) => previewProductFile(event.target.files?.[0])}
-          />
-        </div>
-      </div>
-
-      <BulkTools
-        endpoint="/products"
-        fields={visibleBulkFields}
-        allowUpload={false}
-        editFields={visibleBulkFields.filter((field) => !field.noBulkEdit)}
-        selectedIds={selected}
-        onClear={() => setSelected([])}
-        onDone={() => load()}
-        templateName="dms-products-full-template.csv"
-      />
-
+      <input ref={bulkUploadInput} hidden type="file" accept=".xlsx,.xls,.csv" onChange={event=>previewProductFile(event.target.files?.[0])}/>
       {bulkReviewOpen && (
         <div className="modalOverlay">
           <section className="panel modalPanel extraWideModal" style={{ maxWidth: "96vw", width: "1500px", maxHeight: "94vh", overflow: "auto" }}>
             <div className="formTitle">
               <div>
                 <h3><Upload size={19} /> Product Bulk Upload — Step {bulkStep} of 2</h3>
-                <span>
-                  {bulkStep === 1
-                    ? "Quick review only. Blank cells are allowed here; nothing has been saved yet."
-                    : "Open each product and review the full Create Product form. Final Import is the only step that writes to the database."}
-                </span>
+
               </div>
               <button className="iconBtn" type="button" onClick={closeBulkReview}><X /></button>
             </div>
@@ -1686,7 +1473,7 @@ export default function ProductPage() {
                 <div className="sectionHeader" style={{ marginTop: 12 }}>
                   <div>
                     <h3>Step 1 — Quick Spreadsheet Preview</h3>
-                    <span className="tableSubText">{bulkRows.length} product(s). Empty boxes are okay; continue to Step 2 whenever you are ready.</span>
+                    
                   </div>
                 </div>
 
@@ -1768,7 +1555,7 @@ export default function ProductPage() {
 
                 <div className="formActions" style={{ marginTop: 14 }}>
                   <button className="btn ghost" type="button" onClick={closeBulkReview}>Cancel</button>
-                  <button className="btn primary" type="button" disabled={!bulkRows.length} onClick={() => { setBulkStep(2); if (!expandedBulkRows.length && bulkRows[0]?._clientKey) setExpandedBulkRows([bulkRows[0]._clientKey]); }}>
+                  <button className="btn primary" type="button" disabled={!bulkRows.length} onClick={() => setBulkStep(2)}>
                     Continue To Full Product Forms ({bulkRows.length})
                   </button>
                 </div>
@@ -1778,234 +1565,15 @@ export default function ProductPage() {
                 <div className="sectionHeader" style={{ marginTop: 12 }}>
                   <div>
                     <h3>Step 2 — Full Product Form Review</h3>
-                    <span className="tableSubText">Every product uses the same fields as Create Product. Expand, review and edit before Final Import.</span>
+                    
                   </div>
                   <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                    <button className="btn ghost" type="button" onClick={() => setExpandedBulkRows(bulkRows.map((row) => row._clientKey))}>Expand All</button>
-                    <button className="btn ghost" type="button" onClick={() => setExpandedBulkRows([])}>Collapse All</button>
+
+
                   </div>
                 </div>
 
-                <div style={{ display: "grid", gap: 12 }}>
-                  {bulkRows.map((row, index) => {
-                    const expanded = expandedBulkRows.includes(row._clientKey);
-                    const rowCategory = categories.find((item) => item.name === row.category || item.code === row.category);
-                    const rowSubCategories = (rowCategory?.subcategories || []).filter((item) => item.status !== "INACTIVE");
-                    return (
-                      <section key={row._clientKey || index} className="panel" style={{ padding: 0, overflow: "hidden" }}>
-                        <button
-                          type="button"
-                          onClick={() => toggleBulkRow(row._clientKey)}
-                          style={{ width: "100%", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, padding: "14px 16px", border: 0, background: "transparent", cursor: "pointer", textAlign: "left" }}
-                        >
-                          <div style={{ minWidth: 0 }}>
-                            <strong>{index + 1}. {row.name || "Unnamed Product"}</strong>
-                            <div className="tableSubText">SKU: {row.sku || "Auto on import"} • {row.category || "No category"} • HSN: {row.hsnCode || "—"} • Warehouse: {warehouses.find((warehouse) => String(warehouse._id) === String(row.warehouseId))?.title || warehouses.find((warehouse) => String(warehouse._id) === String(row.warehouseId))?.reference || "Pending"}</div>
-                            {row.error && <small style={{ color: "#b91c1c" }}>{row.error}</small>}
-                          </div>
-                          {expanded ? <ChevronUp size={18} /> : <ChevronDown size={18} />}
-                        </button>
-
-                        {expanded && (
-                          <div style={{ padding: "0 16px 16px" }}>
-                            <div className="sectionLabel">1. Product Identity</div>
-                            <div className="formGrid">
-                              <label>SKU
-                                <div className="lookupSelectRow">
-                                  <input value={row.sku || ""} onChange={(event) => updateBulkRow(index, "sku", event.target.value.toUpperCase())} placeholder="Auto: Category-SubCategory-Product Name" />
-                                  <button className="btn ghost" type="button" disabled={bulkBusy || !row.name} onClick={() => generateBulkIdentifiers(index)}>Auto</button>
-                                </div>
-                              </label>
-                              <label>Product Name *<input value={row.name || ""} onChange={(event) => updateBulkRow(index, "name", event.target.value)} /></label>
-                              <label>Category
-                                <select value={row.category || ""} onChange={(event) => updateBulkRow(index, "category", event.target.value)}>
-                                  <option value="">Select Category</option>
-                                  {row.category && !categories.some((category) => category.name === row.category || category.code === row.category) && <option value={row.category}>{row.category}</option>}
-                                  {categories.filter((category) => category.status !== "INACTIVE").map((category) => <option key={category._id} value={category.name}>{category.name}</option>)}
-                                </select>
-                              </label>
-                              <label>Sub Category
-                                <select value={row.subCategory || ""} onChange={(event) => updateBulkRow(index, "subCategory", event.target.value)}>
-                                  <option value="">Select Sub Category</option>
-                                  {row.subCategory && !rowSubCategories.some((item) => item.name === row.subCategory) && <option value={row.subCategory}>{row.subCategory}</option>}
-                                  {rowSubCategories.map((item, subIndex) => <option key={`${item.name}-${subIndex}`} value={item.name}>{item.name}</option>)}
-                                </select>
-                              </label>
-                              <label>Warehouse *
-                                <select value={row.warehouseId || ""} onChange={(event) => updateBulkRow(index, "warehouseId", event.target.value)}>
-                                  <option value="">Select Warehouse</option>
-                                  {warehouses.map((warehouse) => <option key={warehouse._id} value={warehouse._id}>{warehouse.title || warehouse.reference || warehouse.name || "Warehouse"}</option>)}
-                                </select>
-                              </label>
-                              <label>Barcode / GTIN
-                                <div className="lookupSelectRow">
-                                  <input value={row.barcode || ""} onChange={(event) => updateBulkRow(index, "barcode", event.target.value.trim())} placeholder="Auto-generated / allocated" />
-                                  <button className="btn ghost" type="button" disabled={bulkBusy || !row.name} onClick={() => generateBulkIdentifiers(index)}>Auto</button>
-                                </div>
-                              </label>
-                              <label>Status
-                                <select value={row.status || "ACTIVE"} onChange={(event) => updateBulkRow(index, "status", event.target.value)}><option value="ACTIVE">ACTIVE</option><option value="INACTIVE">INACTIVE</option></select>
-                              </label>
-                            </div>
-
-                            <div className="sectionLabel">2. Unit & Packing</div>
-                            <div className="formGrid">
-                              <label>Basic Unit *
-                                <select value={row.basicUnit || "PCS"} onChange={(event) => updateBulkRow(index, "basicUnit", event.target.value)}>
-                                  <option value="PCS">PCS</option>
-                                  {row.basicUnit && row.basicUnit !== "PCS" && !units.some((unit) => unit.code === row.basicUnit) && <option value={row.basicUnit}>{row.basicUnit}</option>}
-                                  {units.map((unit) => <option key={unit._id} value={unit.code}>{unit.code} — {unit.name}</option>)}
-                                </select>
-                              </label>
-                              <label>Packing Unit
-                                <select value={row.packingUnit || ""} onChange={(event) => updateBulkRow(index, "packingUnit", event.target.value)}>
-                                  <option value="">None</option>
-                                  {row.packingUnit && !units.some((unit) => unit.code === row.packingUnit) && <option value={row.packingUnit}>{row.packingUnit}</option>}
-                                  {units.map((unit) => <option key={unit._id} value={unit.code}>{unit.name || unit.code}</option>)}
-                                </select>
-                              </label>
-                              <label>Quantity in Bag / Pack<input type="number" min="0" value={row.qtyInBag ?? ""} onChange={(event) => updateBulkRow(index, "qtyInBag", event.target.value === "" ? "" : Number(event.target.value))} /></label>
-                              <label>Min Stock Alert<input type="number" value={row.minStockAlert ?? ""} onChange={(event) => updateBulkRow(index, "minStockAlert", event.target.value === "" ? "" : Number(event.target.value))} /></label>
-                            </div>
-
-                            <div className="sectionLabel">3. Purchase AI Automation</div>
-            <div className="formGrid">
-              <label>
-                Auto Purchase Trigger
-                <select
-                  value={form.purchaseAutomation?.enabled === false ? "OFF" : "ON"}
-                  onChange={(event) =>
-                    setForm((current) => ({
-                      ...current,
-                      purchaseAutomation: {
-                        ...blank.purchaseAutomation,
-                        ...(current.purchaseAutomation || {}),
-                        enabled: event.target.value === "ON",
-                      },
-                    }))
-                  }
-                >
-                  <option value="ON">Enabled</option>
-                  <option value="OFF">Disabled</option>
-                </select>
-                <small>When enabled, this product participates in AI stock-trigger purchasing.</small>
-              </label>
-              <label>
-                Trend Override
-                <select
-                  value={form.purchaseAutomation?.trendOverride || "AUTO"}
-                  onChange={(event) =>
-                    setForm((current) => ({
-                      ...current,
-                      purchaseAutomation: {
-                        ...blank.purchaseAutomation,
-                        ...(current.purchaseAutomation || {}),
-                        trendOverride: event.target.value,
-                      },
-                    }))
-                  }
-                >
-                  <option value="AUTO">AI Auto</option>
-                  <option value="HIGH">High — Trigger at 30%</option>
-                  <option value="MEDIUM">Medium — Trigger at 10%</option>
-                  <option value="LOW">Low — Trigger at 5%</option>
-                </select>
-                <small>AI Auto classifies by recent sales velocity; manual override stays available.</small>
-              </label>
-              <label>
-                Target / Full Stock
-                <input
-                  type="number"
-                  min="0"
-                  value={form.purchaseAutomation?.targetStock ?? 0}
-                  onChange={(event) =>
-                    setForm((current) => ({
-                      ...current,
-                      purchaseAutomation: { ...blank.purchaseAutomation, ...(current.purchaseAutomation || {}), targetStock: Number(event.target.value) },
-                    }))
-                  }
-                />
-                <small>0 = AI derives target from sales, lead time, safety days and Min Stock Alert.</small>
-              </label>
-              <label>
-                Supplier Lead Time (Days)
-                <input
-                  type="number" min="1" value={form.purchaseAutomation?.leadDays ?? 7}
-                  onChange={(event) => setForm((current) => ({ ...current, purchaseAutomation: { ...blank.purchaseAutomation, ...(current.purchaseAutomation || {}), leadDays: Number(event.target.value) } }))}
-                />
-              </label>
-              <label>
-                Safety Stock Days
-                <input
-                  type="number" min="0" value={form.purchaseAutomation?.safetyDays ?? 7}
-                  onChange={(event) => setForm((current) => ({ ...current, purchaseAutomation: { ...blank.purchaseAutomation, ...(current.purchaseAutomation || {}), safetyDays: Number(event.target.value) } }))}
-                />
-              </label>
-              <label>
-                MOQ
-                <input
-                  type="number" min="1" value={form.purchaseAutomation?.moq ?? 1}
-                  onChange={(event) => setForm((current) => ({ ...current, purchaseAutomation: { ...blank.purchaseAutomation, ...(current.purchaseAutomation || {}), moq: Number(event.target.value) } }))}
-                />
-              </label>
-              <label>
-                Order Multiple
-                <input
-                  type="number" min="1" value={form.purchaseAutomation?.orderMultiple ?? 1}
-                  onChange={(event) => setForm((current) => ({ ...current, purchaseAutomation: { ...blank.purchaseAutomation, ...(current.purchaseAutomation || {}), orderMultiple: Number(event.target.value) } }))}
-                />
-                <small>AI rounds suggested quantity to this purchasing/packing multiple.</small>
-              </label>
-            </div>
-
-            <div className="sectionLabel">4. Tax</div>
-                            <div className="formGrid">
-                              <label>HSN / SAC
-                                <div className="lookupSelectRow">
-                                  <input value={row.hsnCode || ""} onChange={(event) => updateBulkRow(index, "hsnCode", event.target.value)} placeholder="Type full HSN/SAC" />
-                                  <button className="btn ghost" type="button" disabled={bulkBusy || !row.hsnCode} onClick={() => verifyBulkHsn(index)}>Verify</button>
-                                </div>
-                              </label>
-                              <label className="wideField">HSN Description<textarea rows="3" value={row.hsnDescription || ""} readOnly placeholder="Verify HSN to load full description" /></label>
-                              <label>GST Rate %<input type="number" min="0" max="100" step="0.01" value={row.gstRate ?? ""} onChange={(event) => updateBulkRow(index, "gstRate", event.target.value === "" ? "" : Number(event.target.value))} /></label>
-                            </div>
-
-                            <div className="sectionLabel">5. Stock & Purchase Cost</div>
-                            <div className="formGrid">
-                              <label>Opening Stock<input type="number" value={row.openingStock ?? ""} onChange={(event) => updateBulkRow(index, "openingStock", event.target.value === "" ? "" : Number(event.target.value))} /></label>
-                              <label>Opening Rate<input type="number" step="0.01" value={row.openingRate ?? ""} onChange={(event) => updateBulkRow(index, "openingRate", event.target.value === "" ? "" : Number(event.target.value))} /></label>
-                              <label>Last Purchase Price<input type="number" value={row.lastPurchasePrice ?? 0} readOnly /></label>
-                              <label>Average Purchase Price<input type="number" step="0.01" value={row.averagePurchasePrice ?? ""} onChange={(event) => updateBulkRow(index, "averagePurchasePrice", event.target.value === "" ? "" : Number(event.target.value))} /></label>
-                              <label>Landed Cost<input type="number" step="0.01" value={row.landedCost ?? ""} onChange={(event) => updateBulkRow(index, "landedCost", event.target.value === "" ? "" : Number(event.target.value))} /></label>
-                              <label>Current Stock<input type="number" value={row.currentStock ?? row.openingStock ?? 0} readOnly /></label>
-                            </div>
-
-                            <div className="sectionLabel">6. {admin ? "Selling & Profit" : "Selling"}</div>
-                            <div className="formGrid">
-                              <label>MRP<input type="number" step="0.01" value={row.mrp ?? ""} onChange={(event) => updateBulkRow(index, "mrp", event.target.value === "" ? "" : Number(event.target.value))} /></label>
-                              <label>Default Sale Price<input type="number" step="0.01" value={row.salePrice ?? ""} onChange={(event) => updateBulkRow(index, "salePrice", event.target.value === "" ? "" : Number(event.target.value))} /></label>
-                              {admin && <label>Minimum Profit %<input type="number" value={row.minimumProfitPct ?? ""} onChange={(event) => updateBulkRow(index, "minimumProfitPct", event.target.value === "" ? "" : Number(event.target.value))} /></label>}
-                            </div>
-
-                            <details style={{ marginTop: 12 }}>
-                              <summary><strong>Original Uploaded Row</strong> — read-only source data</summary>
-                              <div className="formGrid" style={{ marginTop: 10 }}>
-                                {Object.entries(row._original || {}).map(([key, value]) => (
-                                  <label key={key}>{key}<input value={String(value ?? "")} readOnly /></label>
-                                ))}
-                              </div>
-                            </details>
-
-                            <div className="formActions" style={{ marginTop: 12 }}>
-                              <button className="btn danger" type="button" onClick={() => removeBulkRow(index)}><Trash2 size={15} /> Remove This Product</button>
-                            </div>
-                          </div>
-                        )}
-                      </section>
-                    );
-                  })}
-                </div>
-
+                <div className="tableWrap"><table><thead><tr><th>Product Name</th><th>Category</th><th>Sub Category</th><th>HSN</th><th>Review</th></tr></thead><tbody>{bulkRows.map((row,index)=><tr key={row._clientKey}><td>{row.name||"Unnamed Product"}</td><td>{row.category}</td><td>{row.subCategory}</td><td>{row.hsnCode}</td><td><button type="button" className="btn ghost" onClick={()=>{setBulkEditIndex(index);setEdit(null);setForm({...blank,...row});setSkuManual(Boolean(row.sku));skuManualRef.current=Boolean(row.sku);setBarcodeManual(Boolean(row.barcode));barcodeManualRef.current=Boolean(row.barcode);setPendingProductFiles([]);setProductMedia([]);setMsg(row.error||"");setHsnMsg("");setHsnSuggestions([]);setHsnSuggestOpen(false);setShow(true);}}>Open Product Form</button> <button type="button" className="iconBtn" onClick={()=>removeBulkRow(index)}><Trash2 size={15}/></button>{row.error&&<small>{row.error}</small>}</td></tr>)}</tbody></table></div>
                 <div className="formActions" style={{ marginTop: 14, position: "sticky", bottom: 0, background: "var(--panel,#fff)", paddingTop: 10 }}>
                   <button className="btn ghost" type="button" disabled={bulkBusy} onClick={() => setBulkStep(1)}>Back To Quick Preview</button>
                   <button className="btn primary" type="button" disabled={bulkBusy || !bulkRows.length} onClick={commitBulkProducts}>
@@ -2020,7 +1588,7 @@ export default function ProductPage() {
 
 
       <section className="panel">
-        <div className="toolbar">
+        <div className="masterActionRow masterCompactActions">
           <div className="searchBox">
             <Search />
             <input
@@ -2032,21 +1600,7 @@ export default function ProductPage() {
               placeholder="Search SKU, product, category, subcategory, HSN or barcode..."
             />
           </div>
-          <button
-            className="btn ghost"
-            type="button"
-            disabled={productListDownloading}
-            onClick={downloadProductListExcel}
-            title="Download all matching products with their stored MongoDB fields"
-          >
-            <Download size={16} />
-            {productListDownloading ? "Downloading..." : "Download List"}
-          </button>
-          <button className="btn ghost" disabled={productListBusy} onClick={() => load()}>
-            <RefreshCw />
-            Refresh
-          </button>
-          <ProductSubcategoryControls rows={rows} expanded={expandedGroups} onExpandedChange={setExpandedGroups} query={appliedQuery} busy={productListBusy}/>
+          <BulkTools inline endpoint="/products" fields={visibleBulkFields} selectedIds={selected} onClear={()=>setSelected([])} onDone={()=>load()} allowEdit={false} onTemplate={downloadProductTemplate} onUpload={()=>bulkUploadInput.current?.click()} uploadBusy={bulkBusy} onAdd={()=>open(null)} actions={({canDownload})=><>{canDownload&&<button className="btn ghost" disabled={productListDownloading} onClick={downloadProductListExcel}><Download size={15}/>Download List</button>}<button className="btn ghost" disabled={productListBusy} onClick={()=>load()}><RefreshCw size={15}/>Refresh</button></>}/>
           <div className="recordCount">{productListBusy?'Loading...':`${rows.length} products / ${subcategoryCount} subcategories`}</div>
         </div>
 
@@ -2060,7 +1614,6 @@ export default function ProductPage() {
           busy={productListBusy}
           columns={[
             { key: "name", label: "Product", render: (row) => <EditMasterLink onClick={() => open(row)}>{row.name || "—"}</EditMasterLink> },
-            { key: "sku", label: "SKU" },
             {
               key: "category",
               label: "Category",
@@ -2137,7 +1690,7 @@ export default function ProductPage() {
           rows={rows}
         />
 
-        <p className="productGroupStatus">Expand a subcategory to view its products. Selections stay available for bulk actions when a section is collapsed.</p>
+
       </section>
     </>
   );

@@ -1,3 +1,4 @@
+import {fetchFinancialPartyOptions} from "./financialPartyOptions.js";
 import React, {useCallback, useRef, useState} from 'react';
 import {api} from './api.js';
 import {mayEditPostedVoucher} from './voucherEditPermissions.js';
@@ -6,7 +7,7 @@ import '../transaction-books.css';
 
 // A bank/cash book contains journal projections as well as direct DMS vouchers.
 // Only a direct voucher may be changed here, and all changes go through the
-// EXISTING audited PUT /transactions/vouchers/:kind/:id/edit endpoint.
+// EXISTING PUT /transactions/vouchers/:kind/:id/edit endpoint.
 export function directVoucherRow(row, channel, user) {
   let kind = '', id = '';
   if (channel === 'bank') {
@@ -23,7 +24,7 @@ export function directVoucherRow(row, channel, user) {
 const isoDate = value => /^\d{4}-\d{2}-\d{2}/.test(String(value || '')) ? String(value).slice(0, 10) : '';
 const numericAmount = value => Number(value || 0);
 const partyValue = (party) => `${party.type}::${party.id}`;
-const partyLabel = party => `${party.name} • ${party.type}${party.identifier ? ` • ${party.identifier}` : ''}`;
+const partyLabel = party => party.type==="CASH_ACCOUNT"?"CASH":`${party.name} • ${party.ledgerAccount?"LEDGER ACCOUNT":party.type}${party.identifier ? ` • ${party.identifier}` : ''}`;
 
 export function useBankCashColumnEditor({channel, user, rows, financialYear, onSaved, setError, setMessage}) {
   const isSuperadmin=isBookSuperadmin(user);
@@ -60,7 +61,7 @@ export function useBankCashColumnEditor({channel, user, rows, financialYear, onS
     const editable = isSuperadmin
       ? rows.map(r=>({kind:'superadmin',id:bookCorrectionSourceKey(r,channel),key:bookCorrectionSourceKey(r,channel)})).filter(x=>x.id&&x.id!=='CB::')
       : rows.map(r => directVoucherRow(r,channel,user)).filter(Boolean);
-    if (!editable.length) return setError('No editable transaction rows are displayed. Expand a month that contains entries.');
+    if (!editable.length) return setError('No editable transaction rows are displayed. Select a financial year that contains entries.');
     const request=++beginSequence.current;
     setLoading(true); setError('');
     try {
@@ -68,9 +69,9 @@ export function useBankCashColumnEditor({channel, user, rows, financialYear, onS
         // Book-level corrections are available for EVERY posted source row,
         // including cashier OTP receipts, bank-statement lines and contras.
         // The original source is preserved; the backend writes a balanced,
-        // audited adjustment to the company/party journal.
+        // accounting adjustment to the company/party journal.
         if(chosenColumns.includes('party')){
-          const data=await api('/transactions/voucher-party-options');
+          const data=await fetchFinancialPartyOptions();
           if(request!==beginSequence.current)return;
           setParties(Array.isArray(data)?data:(data.items||[]));
         }
@@ -102,7 +103,7 @@ export function useBankCashColumnEditor({channel, user, rows, financialYear, onS
           partyType:String(v.partyType || '')}];
       }));
       if (chosenColumns.includes('party')) {
-        const data = await api('/transactions/voucher-party-options');
+        const data = await fetchFinancialPartyOptions();
         setParties(Array.isArray(data) ? data : (data.items || []));
       }
       if(request!==beginSequence.current)return;
@@ -139,7 +140,7 @@ export function useBankCashColumnEditor({channel, user, rows, financialYear, onS
             partyName:selected?String(selected.name):previous[identity.key].original.partyName,
           }}));}}>
         <option value="__UNCHANGED__">{item.original.partyName||'Current party'} (keep current)</option>
-        {parties.map(p=><option key={partyValue(p)} value={partyValue(p)}>{partyLabel(p)}</option>)}
+        {parties.map(p=><option key={partyValue(p)} value={partyValue(p)} disabled={p.type==='CASH_ACCOUNT'}>{p.type==='CASH_ACCOUNT'?'CASH (USE CONTRA)':partyLabel(p)}</option>)}
       </select>;
       if(field==='debit'||field==='credit')return <input type="number" min="0" step="0.01" aria-label={`${field} amount for ${row.transactionId}`}
         className="bookInlineInput" value={item[field]} onChange={e=>change(identity.key,field,e.target.value)}/>;
@@ -152,7 +153,7 @@ export function useBankCashColumnEditor({channel, user, rows, financialYear, onS
       return <select className="bookInlineInput" aria-label={`Party for ${row.transactionId}`} value={value}
         onChange={e => {const p=parties.find(x=>partyValue(x)===e.target.value); if(p){change(identity.key,'partyGlobalId',String(p.id));change(identity.key,'partyType',String(p.type));}}}>
         {!parties.some(p=>partyValue(p)===value) && <option value={value}>{item.voucher.partyNameSnapshot || 'Current party'} (current)</option>}
-        {parties.map(p=><option key={partyValue(p)} value={partyValue(p)}>{partyLabel(p)}</option>)}
+        {parties.map(p=><option key={partyValue(p)} value={partyValue(p)} disabled={p.type==='CASH_ACCOUNT'}>{p.type==='CASH_ACCOUNT'?'CASH (USE CONTRA)':partyLabel(p)}</option>)}
       </select>;
     }
     if (field === 'date') return <input type="date" aria-label={`Date for ${row.transactionId}`}
@@ -182,13 +183,7 @@ export function useBankCashColumnEditor({channel, user, rows, financialYear, onS
   const save = async () => {
     const updates = Object.entries(drafts).filter(([,d])=>changed(d));
     if (!updates.length) {setMessage('No cell values were changed.');cancel();return;}
-    // Save All on BANK is the explicit user confirmation. No second popup is
-    // necessary. The server still receives an audit reason for each change.
-    const reason = channel === 'bank'||isSuperadmin
-      ? `${channel==='bank'?'Bank Statement':'Cashbook'} inline Save All correction (${updates.length} row${updates.length === 1 ? '' : 's'})`
-      : window.prompt(`Reason for correcting ${updates.length} posted vouchers (minimum five characters):`);
-    if (reason === null) return;
-    if (reason.trim().length < 5) return setError('A reason of at least five characters is required for the accounting audit.');
+    // Save All explicitly confirms the selected changes.
     for (const [,d] of updates) {
       if(d.kind==='superadmin'){
         const debit=Number(d.debit),credit=Number(d.credit);
@@ -203,10 +198,9 @@ export function useBankCashColumnEditor({channel, user, rows, financialYear, onS
       if (!Number.isFinite(Number(d.amount)) || Number(d.amount)<=0 || !/^\d+(?:\.\d{1,2})?$/.test(String(d.amount)))
         return setError('Debit/Credit amount must be positive and have at most two decimals.');
     }
-    if (channel !== 'bank' && !isSuperadmin && !window.confirm(`Save ${updates.length} corrected voucher(s) and their posted journals? Every correction will be audited. Calculated balances will be refreshed.`)) return;
     setLoading(true);setError('');
     let saved=0;const failures=[];
-    // Existing audited endpoint uses per-voucher optimistic versions and a
+    // Existing correction endpoint uses per-voucher optimistic versions and a
     // MongoDB transaction. Never retry a successful voucher if a later one
     // fails: remove it from the local queue as soon as its update succeeds.
     for(const [key,d] of updates){
@@ -216,7 +210,7 @@ export function useBankCashColumnEditor({channel, user, rows, financialYear, onS
             book:channel.toUpperCase(),financialYear,sourceKey:d.sourceKey,date:d.date,
             debit:Number(d.debit),credit:Number(d.credit),remarks:d.remarks,
             partyName:d.partyName,partyGlobalId:d.partyGlobalId,partyType:d.partyType,
-            reason:reason.trim(),deleted:false,
+            deleted:false,
           })});
           // Verify the database has the new party, rather than trusting a
           // 200 response followed by a stale BANK row saying Suspense.
@@ -238,7 +232,7 @@ export function useBankCashColumnEditor({channel, user, rows, financialYear, onS
             voucherNo:d.kind==='receipts'?v.receiptNo:v.paymentNo,
             date:d.date,partyGlobalId:d.partyGlobalId,partyType:d.partyType,
             mode:v.mode,bankAccountId:v.mode==='CASH'?'':v.bankAccountId,
-            amount:Number(d.amount),reference:v.reference||'',remarks:d.remarks,reason:reason.trim(),
+            amount:Number(d.amount),reference:v.reference||'',remarks:d.remarks,
           }),
         });
         saved++;
@@ -246,7 +240,7 @@ export function useBankCashColumnEditor({channel, user, rows, financialYear, onS
       }catch(e){failures.push(`${d.kind==='superadmin'?d.sourceKey:(d.kind==='receipts'?vNo(d.voucher,'receiptNo'):vNo(d.voucher,'paymentNo'))}: ${e.message}`);}
     }
     setLoading(false);
-    if(saved){setMessage(`${saved} ${isSuperadmin?'book correction(s)':'voucher(s)'} saved and audited. BANK/CASH balances refreshed. ${failures.length ? 'Only failed edits remain; successful edits will not be resubmitted.' : ''}`);await onSaved();}
+    if(saved){setMessage(`${saved} ${isSuperadmin?'book correction(s)':'voucher(s)'} saved. BANK/CASH balances refreshed. ${failures.length ? 'Only failed edits remain; successful edits will not be resubmitted.' : ''}`);await onSaved();}
     if(failures.length)setError(`${failures.length} edit(s) failed: ${failures.join(' | ')}`);
     else cancel();
   };

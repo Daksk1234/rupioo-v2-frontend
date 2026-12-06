@@ -1,0 +1,10 @@
+.performaOverlay { position:fixed; inset:0; z-index:100000; background:rgba(15,23,42,.55); display:grid; place-items:center; padding:18px; }
+.performaDialog { width:min(460px,100%); max-height:90vh; overflow:auto; background:var(--surface,#fff); color:var(--text,#172033); border-radius:12px; padding:22px; box-shadow:0 18px 65px #0004; display:flex; flex-direction:column; gap:14px; }
+.performaTitle { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+.performaTitle h2 { font-size:17px; margin:0; }
+.performaTitle button { border:0; background:transparent; font-size:26px; cursor:pointer; color:inherit; }
+.performaDialog label { display:flex; flex-direction:column; gap:5px; font-size:12px; font-weight:600; }
+.performaDialog input { width:100%; box-sizing:border-box; padding:10px; border:1px solid #aeb8c6; border-radius:6px; color:inherit; background:transparent; }
+.performaDialog p { margin:0; font-size:12px; line-height:1.55; }
+.performaKeys { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+.performaError { color:#b42318; } .performaNotice { color:#087443; }

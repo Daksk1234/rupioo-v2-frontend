@@ -146,6 +146,7 @@ function bulkConfig(page, fields) {
 }
 
 export default function CrudPage({ page }) {
+  const isWarehouse=page.path==="/dms/warehouses";
   const fields = fieldsFor(page),
     blank = useMemo(() => emptyFrom(fields), [page.path]),
     bulk = bulkConfig(page, fields);
@@ -246,11 +247,13 @@ export default function CrudPage({ page }) {
       setMessage(e.message);
     }
   };
-  const exportCsv = () => {
-    const keys = fields.map((x) => x.key);
+  const exportCsv = async () => {
+    let exportRows=rows;
+    if(isWarehouse){try{let next=1,pages=1;exportRows=[];do{const result=await api(`${endpoint}?q=${encodeURIComponent(q)}&status=${encodeURIComponent(filter)}&page=${next}&limit=200`);exportRows.push(...(result.items||[]).map(r=>normalize(page,r)));pages=result.meta?.pages||1;next++;}while(next<=pages);}catch(e){setMessage(e.message);return;}}
+    const keys = fields.filter(x=>!isWarehouse||x.key!=="loginPassword").map((x) => x.key);
     const lines = [
-      [...keys].join(","),
-      ...rows.map((r) =>
+      (isWarehouse?keys.map(k=>fields.find(f=>f.key===k)?.label||k):keys).map(v=>`"${esc(v)}"`).join(","),
+      ...exportRows.map((r) =>
         keys.map((k) => `"${esc(r[k] ?? r.data?.[k] ?? "")}"`).join(","),
       ),
     ];
@@ -274,8 +277,7 @@ export default function CrudPage({ page }) {
         : s.filter((x) => !ids.includes(x)),
     );
   const columns = [
-    ...fields
-      .slice(0, 6)
+    ...(isWarehouse?fields.filter(f=>["title","address","pincode","manager","mobile","isMainWarehouse","status"].includes(f.key)):fields.slice(0,6))
       .map((x) => ({
         key: x.key,
         label: x.label,
@@ -303,7 +305,7 @@ export default function CrudPage({ page }) {
   ];
   return (
     <>
-      <PageHeader
+      {!isWarehouse&&<PageHeader
         title={page.label}
         description={page.description}
         onAdd={openNew}
@@ -313,7 +315,7 @@ export default function CrudPage({ page }) {
             ? undefined
             : () => setFilter((v) => (v ? "" : "ACTIVE"))
         }
-      />
+      />}
       {page.path==="/master/hsn"&&<HsnRateScheduler onSaved={()=>load(1)}/>}
       {message && (
         <div
@@ -322,7 +324,7 @@ export default function CrudPage({ page }) {
           {message}
         </div>
       )}
-      <BulkTools
+      {!isWarehouse&&<BulkTools
         endpoint={endpoint}
         fields={fields}
         editFields={page.path==="/master/hsn"?bulk.editFields.filter(field=>!["gstRate","cessRate"].includes(field.key)):bulk.editFields}
@@ -356,7 +358,7 @@ export default function CrudPage({ page }) {
         }
         onClear={() => setSelected([])}
         onDone={() => load()}
-      />
+      />}
       {show && (
         <section className="panel editorPanel">
           <div className="formTitle">
@@ -401,7 +403,7 @@ export default function CrudPage({ page }) {
         </section>
       )}
       <section className="panel">
-        <div className="toolbar">
+        <div className={isWarehouse?"masterActionRow masterCompactActions":"toolbar"}>
           {isDatedResource && (
             <>
               <label>FY <select value={financialYear} onChange={(e) => setFinancialYear(e.target.value)}>
@@ -422,6 +424,7 @@ export default function CrudPage({ page }) {
               placeholder={`Search ${page.label.toLowerCase()}...`}
             />
           </div>
+          {isWarehouse&&<BulkTools inline endpoint={endpoint} fields={fields.map(f=>f.key==="loginPassword"?{...f,example:""}:f.key==="isMainWarehouse"?{...f,example:"NO"}:f.key==="title"?{...f,example:"Warehouse 2"}:f.key==="status"?{...f,example:"ACTIVE"}:f)} selectedIds={selected} onClear={()=>setSelected([])} onDone={()=>load()} allowEdit={false} onAdd={openNew} templateName="warehouses-bulk-template.csv" actions={({canDownload})=><>{canDownload&&<button className="btn ghost" onClick={exportCsv}>Download List</button>}<button className="btn ghost" onClick={()=>setFilter(v=>v?"":"ACTIVE")}>Filter</button></>}/>}
           <button className="btn ghost" onClick={() => load()}>
             <RefreshCw size={15} />
             {loading ? "Loading" : "Refresh"}

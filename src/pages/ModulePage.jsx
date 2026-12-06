@@ -53,6 +53,7 @@ const FormLibraryPage = lazy(() => import("./FormLibraryPage.jsx"));
 const LegacyMigrationPage = lazy(() => import("./LegacyMigrationPage.jsx"));
 const GstReportsPage = lazy(() => import("./GstReportsPage.jsx"));
 const OrderControlCenter = lazy(() => import("./OrderControlCenter.jsx"));
+const SalesOrderPage = lazy(() => import("./SalesOrderPage.jsx"));
 const DispatchWorkspace = lazy(() => import("./DispatchWorkspace.jsx"));
 const FamilyFinancePage = lazy(() => import("./FamilyFinancePage.jsx"));
 import { reportLikePaths } from "../config/resourceSchemas.js";
@@ -75,7 +76,7 @@ export default function ModulePage({page}){
  if(page.kind==="sales-with-product")return <SalesWithProductPage/>;
  if(page.kind==="credit-notes")return <DocumentNotePage documentType="CREDIT_NOTE"/>;
  if(page.kind==="delivery-notes")return <DocumentNotePage documentType="DELIVERY_NOTE"/>;
- if(page.kind==="order-control")return <OrderControlCenter initialTab="ORDERS"/>;
+ if(page.kind==="order-control")return <SalesOrderPage/>;
  if(page.kind==="dispatch-control")return <DispatchWorkspace/>;
  if(page.kind==="order-returns")return <OrderControlCenter initialTab="RETURNS"/>;
  if(page.path==="/dms/purchase-request")return <PurchaseAutomationPage initialTab="ORDER_SHEET"/>;
